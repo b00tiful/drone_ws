@@ -418,7 +418,7 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         )
         if self.cfg.yaw_mode == "goal":
             goal_delta = self._desired_pos_w[:, :2] - self._robot.data.root_pos_w[:, :2]
-            far = torch.linalg.norm(goal_delta, dim=1) > 1.0
+            far = torch.linalg.norm(goal_delta, dim=1) > self.cfg.yaw_freeze_radius_m
             goal_yaw = torch.atan2(goal_delta[:, 1], goal_delta[:, 0])
             self._desired_yaw = torch.where(far, goal_yaw, self._desired_yaw)
 

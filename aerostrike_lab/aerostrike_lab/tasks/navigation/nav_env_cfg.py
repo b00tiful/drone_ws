@@ -95,6 +95,9 @@ DEFAULT_APPROACH_SPEED_PENALTY_WEIGHT = 0.0
 DEFAULT_APPROACH_ZONE_M = 0.0
 DEFAULT_ALTITUDE_PENALTY_WEIGHT = 0.0
 DEFAULT_ALTITUDE_TOLERANCE_M = 0.3
+DEFAULT_OUT_OF_BOUNDS_PENALTY = 0.0
+DEFAULT_HOVER_SHAPING_WEIGHT = 0.0
+DEFAULT_HOVER_SHAPING_RADIUS_M = 1.5
 
 
 @dataclass(frozen=True)
@@ -164,6 +167,9 @@ class NavigationSettings:
     approach_zone_m: float = DEFAULT_APPROACH_ZONE_M
     altitude_penalty_weight: float = DEFAULT_ALTITUDE_PENALTY_WEIGHT
     altitude_tolerance_m: float = DEFAULT_ALTITUDE_TOLERANCE_M
+    out_of_bounds_penalty: float = DEFAULT_OUT_OF_BOUNDS_PENALTY
+    hover_shaping_weight: float = DEFAULT_HOVER_SHAPING_WEIGHT
+    hover_shaping_radius_m: float = DEFAULT_HOVER_SHAPING_RADIUS_M
 
 
 def _as_section(data: dict[str, Any], key: str) -> dict[str, Any]:
@@ -309,6 +315,9 @@ def load_navigation_settings(config_path: Path | str = DEFAULT_CONFIG_PATH) -> N
         approach_zone_m=float(reward.get("approach_zone_m", DEFAULT_APPROACH_ZONE_M)),
         altitude_penalty_weight=float(reward.get("altitude_penalty_weight", DEFAULT_ALTITUDE_PENALTY_WEIGHT)),
         altitude_tolerance_m=float(reward.get("altitude_tolerance_m", DEFAULT_ALTITUDE_TOLERANCE_M)),
+        out_of_bounds_penalty=float(reward.get("out_of_bounds_penalty", DEFAULT_OUT_OF_BOUNDS_PENALTY)),
+        hover_shaping_weight=float(reward.get("hover_shaping_weight", DEFAULT_HOVER_SHAPING_WEIGHT)),
+        hover_shaping_radius_m=float(reward.get("hover_shaping_radius_m", DEFAULT_HOVER_SHAPING_RADIUS_M)),
     )
 
 
@@ -407,6 +416,9 @@ class AeroStrikeNavigationEnvCfg(DirectRLEnvCfg):
     approach_zone_m = _NAV_SETTINGS.approach_zone_m
     altitude_penalty_weight = _NAV_SETTINGS.altitude_penalty_weight
     altitude_tolerance_m = _NAV_SETTINGS.altitude_tolerance_m
+    out_of_bounds_penalty = _NAV_SETTINGS.out_of_bounds_penalty
+    hover_shaping_weight = _NAV_SETTINGS.hover_shaping_weight
+    hover_shaping_radius_m = _NAV_SETTINGS.hover_shaping_radius_m
     ray_sensor_settings: RaySensorSettings = _RAY_SENSOR_SETTINGS
 
 
@@ -579,7 +591,8 @@ _SCALAR_SETTING_FIELDS = (
     "yaw_mode", "contact_force_threshold_n", "start_yaw_noise_rad", "routes_per_layout",
     "observation_mode", "success_mode", "hold_speed_mps", "hold_time_s", "hold_bonus_weight",
     "approach_brake_accel_mps2", "approach_speed_penalty_weight", "approach_zone_m",
-    "altitude_penalty_weight", "altitude_tolerance_m",
+    "altitude_penalty_weight", "altitude_tolerance_m", "out_of_bounds_penalty", "hover_shaping_weight",
+    "hover_shaping_radius_m",
 )
 
 

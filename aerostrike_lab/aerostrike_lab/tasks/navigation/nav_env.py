@@ -88,6 +88,7 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         self._collision = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         # Hover finish: steps spent inside the hold sphere below the hold speed.
         self._hold_steps = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
+        self._out_of_bounds = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._holding = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._hold_steps_required = max(1, round(self.cfg.hold_time_s / self.step_dt))
         self._sensor_noise: SensorNoiseState | None = None
@@ -117,6 +118,8 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
                 "hold",
                 "approach",
                 "altitude",
+                "bounds",
+                "hover_shaping",
             ]
         }
         self._episode_closest_goal_distance_m = torch.full(
@@ -650,6 +653,13 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
             * (torch.abs(goal_delta_w[:, 2]) - self.cfg.altitude_tolerance_m).clamp_min(0.0)
             * (self._episode_steps > 75).float()
             * self.step_dt,
+            # leaving the altitude bounds ends the episode like a crash (no free "escape" near the goal)
+            "bounds": -self.cfg.out_of_bounds_penalty * (self._out_of_bounds & ~self._collision).float(),
+            # dense hover shaping: closer and slower inside the radius earns more
+            "hover_shaping": self.cfg.hover_shaping_weight
+            * (1.0 - goal_distance / self.cfg.hover_shaping_radius_m).clamp(0.0, 1.0)
+            * (1.0 - root_speed / 1.0).clamp(0.0, 1.0)
+            * self.step_dt,
         }
         reward = torch.sum(torch.stack(list(rewards.values())), dim=0)
         for key, value in rewards.items():
@@ -662,6 +672,7 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         time_out = self.episode_length_buf >= self.max_episode_length - 1
         root_height = self._robot.data.root_pos_w[:, 2]
         out_of_height_bounds = torch.logical_or(root_height < self.cfg.min_height_m, root_height > self.cfg.max_height_m)
+        self._out_of_bounds = out_of_height_bounds
         ray_distances_m = self._get_ray_distances_m()
         self._min_ray_distance_m = ray_distances_m.min(dim=1).values
         self._collision = self._detect_collision()

@@ -47,6 +47,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--still_shot", choices=("establish", "orbit", "flight", "hover"), default="orbit")
     parser.add_argument("--still_flight_s", type=float, default=6.0, help="flight time of a --still_shot flight")
     parser.add_argument("--no_policy", action="store_true", help="hover only (lighting tests without a checkpoint)")
+    parser.add_argument("--scene_variant", choices=("nvidia", "racks"), default="nvidia",
+                        help="racks = light procedural layout for pipeline debugging (no night lighting, no mini-map)")
+    parser.add_argument("--layout_seed", type=int, default=201, help="racks layout seed")
+    parser.add_argument("--debug_lights", action="store_true", help="list every light prim and key render settings")
+    parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                        help="override a carb/RTX setting of the look (repeatable)")
+    parser.add_argument("--sweep", default=None, metavar="KEY=V1,V2,...",
+                        help="with --still: one PNG per value of a carb setting (look tuning)")
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
     args.enable_cameras = True
@@ -149,6 +157,10 @@ def night_lighting(stage: Usd.Stage, look: dict, warehouse_root: str) -> dict:
         warm = rng.random() < float(cfg.get("warm_fraction", 0.0))
         intensity_attr.Set(base * float(cfg.get("intensity_scale", 1.0)) * float(rng.uniform(0.85, 1.15)))
         light.CreateEnableColorTemperatureAttr().Set(True)
+        if cfg.get("cone_angle_deg"):
+            shaping = UsdLux.ShapingAPI.Apply(prim)
+            shaping.CreateShapingConeAngleAttr().Set(float(cfg["cone_angle_deg"]))
+            shaping.CreateShapingConeSoftnessAttr().Set(float(cfg.get("cone_softness", 0.3)))
         temperature = cfg.get("warm_color_temperature_k", 3000.0) if warm else cfg.get("color_temperature_k", 4300.0)
         light.CreateColorTemperatureAttr().Set(float(temperature))
         counts["practical_on"] += 1
@@ -173,6 +185,9 @@ def apply_render_settings(look: dict, path_tracing: bool) -> None:
     if path_tracing:
         for key, value in (look.get("path_tracing") or {}).items():
             settings.set(key, value)
+    for item in args_cli.set:
+        key, value = item.split("=", 1)
+        settings.set(key, yaml.safe_load(value))
 
 
 def set_camera_optics(stage: Usd.Stage, focal_mm: float, f_stop: float, focus_m: float) -> None:
@@ -252,7 +267,8 @@ def make_markers(look: dict) -> dict[str, VisualizationMarkers]:
         "trail": VisualizationMarkers(VisualizationMarkersCfg(prim_path="/Visuals/CwuTrail", markers={
             "dot": emissive_sphere(0.011, trail, 4.0)})),
         "lidar": VisualizationMarkers(VisualizationMarkersCfg(prim_path="/Visuals/CwuLidar", markers={
-            f"age{k}": emissive_sphere(0.018, lidar, 6.0 * (0.45 ** k)) for k in range(history)})),
+            f"age{k}": emissive_sphere(float(look.get("lidar_point_radius_m", 0.009)), lidar,
+                                       float(look.get("lidar_glow", 2.5)) * (0.45 ** k)) for k in range(history)})),
     }
 
 
@@ -306,7 +322,7 @@ def ring_points(centre: torch.Tensor, radius: float, count: int = 40) -> torch.T
 
 
 class Overlay:
-    def __init__(self, look: dict, width: int, height: int, occupancy_path: Path) -> None:
+    def __init__(self, look: dict, width: int, height: int, occupancy_path: Path | None) -> None:
         self.look = look
         self.width, self.height = width, height
         s = height / 1080.0
@@ -314,6 +330,13 @@ class Overlay:
         self.font_title = font(int(54 * s), bold=True)
         self.font_sub = font(int(30 * s))
         mm = look.get("minimap", {})
+        fpv = look.get("fpv", {})
+        self.fpv_w = int(width * float(fpv.get("width_fraction", 0.25)))
+        self.fpv_h = int(self.fpv_w * 9 / 16)
+        self.fpv_frame = tuple(fpv.get("frame_rgb", (200, 205, 210)))
+        self.map_base = None
+        if occupancy_path is None:
+            return
         data = np.load(occupancy_path)
         occ = data["occupancy"].astype(bool)
         origin, cell = data["origin"].astype(float), float(data["cell_m"])
@@ -335,10 +358,6 @@ class Overlay:
         self.map_pos = (width - map_w - int(40 * s), int(40 * s))
         self.path_rgb = tuple(mm.get("path_rgb", (70, 170, 255)))
         self.goal_rgb = tuple(mm.get("goal_rgb", (90, 255, 160)))
-        fpv = look.get("fpv", {})
-        self.fpv_w = int(width * float(fpv.get("width_fraction", 0.25)))
-        self.fpv_h = int(self.fpv_w * 9 / 16)
-        self.fpv_frame = tuple(fpv.get("frame_rgb", (200, 205, 210)))
 
     def to_map(self, x: float, y: float) -> tuple[float, float]:
         u = (x - self.map_origin[0]) / self.map_cell / self.map_shape[1] * self.map_size[0]
@@ -352,6 +371,13 @@ class Overlay:
         draw = ImageDraw.Draw(layer)
         s = self.scale
         # mini-map
+        if self.map_base is not None:
+            self.draw_map(layer, draw, path, drone, goal)
+        self.draw_rest(layer, draw, fpv, title_alpha)
+        return np.asarray(Image.alpha_composite(image, layer).convert("RGB"))
+
+    def draw_map(self, layer, draw, path, drone, goal) -> None:
+        s = self.scale
         layer.paste(self.map_base, self.map_pos)
         if len(path) > 1:
             draw.line([self.to_map(x, y) for x, y in path], fill=self.path_rgb + (255,), width=max(2, int(3 * s)))
@@ -364,6 +390,9 @@ class Overlay:
         left = (dx + math.cos(heading + 2.5) * 7 * s, dy - math.sin(heading + 2.5) * 7 * s)
         right = (dx + math.cos(heading - 2.5) * 7 * s, dy - math.sin(heading - 2.5) * 7 * s)
         draw.polygon([tip, left, right], fill=(255, 255, 255, 255))
+
+    def draw_rest(self, layer, draw, fpv, title_alpha: float) -> None:
+        s = self.scale
         # FPV inset, bottom-right, thin frame, no label
         if fpv is not None:
             inset = Image.fromarray(fpv).resize((self.fpv_w, self.fpv_h), Image.BILINEAR).convert("RGBA")
@@ -376,7 +405,6 @@ class Overlay:
             a = int(255 * title_alpha)
             draw.text((int(80 * s), self.height - int(190 * s)), self.look.get("title", ""), font=self.font_title, fill=(245, 245, 240, a))
             draw.text((int(82 * s), self.height - int(120 * s)), self.look.get("subtitle", ""), font=self.font_sub, fill=(200, 205, 210, a))
-        return np.asarray(Image.alpha_composite(image, layer).convert("RGB"))
 
 
 # ----------------------------------------------------------------------------------------------
@@ -394,8 +422,13 @@ def main() -> None:
 
     cfg = AeroStrikeCwuNavigationEnvCfg()
     cfg.scene.num_envs = 1
-    cfg.warehouse_scene_variant = "nvidia"
-    cfg.warehouse_scene_config_path = args_cli.scene_config
+    racks = args_cli.scene_variant == "racks"
+    if racks:
+        cfg.warehouse_layout_seed = args_cli.layout_seed
+        cfg.warehouse_layout_seeds = (args_cli.layout_seed,)
+    else:
+        cfg.warehouse_scene_variant = "nvidia"
+        cfg.warehouse_scene_config_path = args_cli.scene_config
     cfg.routes_per_layout = 1
     cfg.start_yaw_noise_rad = 0.0
     cfg.hold_time_s = 1.0e6  # the renderer detects the hold itself and keeps filming the hover
@@ -404,13 +437,12 @@ def main() -> None:
     cfg.robot.spawn.make_instanceable = False
     cfg.robot.spawn.usd_dir = str(WORKSPACE_ROOT / "assets" / "robots" / "aerostrike_quad250_render")
 
-    apply_render_settings(look, args_cli.path_tracing)
     subframes = args_cli.subframes or (int(look.get("path_tracing_subframes", 4)) if args_cli.path_tracing else 2)
     env = AeroStrikeNavigationEnv(cfg, render_mode="rgb_array")
     stage = env.sim.stage
     # film the chosen route: rotate env 0's route bank so it comes first
-    bank = env._route_bank[0]
-    env._route_bank[0] = torch.roll(bank, -route_index, dims=0)
+    if not racks:
+        env._route_bank[0] = torch.roll(env._route_bank[0], -route_index, dims=0)
     policy = None
     checkpoint_path = None
     if not args_cli.no_policy:
@@ -418,13 +450,24 @@ def main() -> None:
         checkpoint = torch.load(checkpoint_path, map_location="cpu")
         policy = build_policy_module(torch, checkpoint, cfg.observation_space, cfg.action_space).to(env.device)
     bound = apply_visual_materials(stage, ROBOT_PRIM, look.get("led_intensity", 60.0))
-    counts = night_lighting(stage, look, env._warehouse_root_for_env(0))
+    counts = {} if racks else night_lighting(stage, look, env._warehouse_root_for_env(0))
+    apply_render_settings(look, args_cli.path_tracing)  # after env creation: Isaac Lab resets RTX settings
     print(f"[render] route {args_cli.route}  checkpoint {checkpoint_path}  robot prims {bound}  lights {counts}", flush=True)
+    if args_cli.debug_lights:
+        for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
+            if prim.HasAPI(UsdLux.LightAPI) or "Light" in prim.GetTypeName():
+                attr = prim.GetAttribute("inputs:intensity")
+                vis = UsdGeom.Imageable(prim).ComputeVisibility() if prim.IsA(UsdGeom.Imageable) else "-"
+                print(f"[lights] {prim.GetPath()} {prim.GetTypeName()} I={attr.Get() if attr else None} vis={vis}", flush=True)
+        st = carb.settings.get_settings()
+        for key in ("/rtx/sceneDb/ambientLightIntensity", "/rtx/useViewLightingMode", "/rtx/post/tonemap/filmIso",
+                    "/rtx/post/histogram/enabled", "/rtx/indirectDiffuse/enabled", "/rtx/rendermode"):
+            print(f"[settings] {key} = {st.get(key)}", flush=True)
     fpv = FpvCamera(stage, cfg.robot_config_path, 640, 360)
     markers = make_markers(look)
     cloud = LidarCloud(env, look)
     overlay = Overlay(look, args_cli.width, args_cli.height,
-                      WORKSPACE_ROOT / "outputs" / "environments" / "full_warehouse_occupancy.npz")
+                      None if racks else WORKSPACE_ROOT / "outputs" / "environments" / "full_warehouse_occupancy.npz")
     writer = None
     fps = int(look.get("fps", 30))
     if args_cli.still is None:
@@ -463,11 +506,36 @@ def film(env, policy, look, markers, cloud, fpv, overlay, writer, subframes: int
     title_s = float(look.get("title_seconds", 3.0)) if args_cli.title else 0.0
     hover_cmd = torch.zeros(1, 3, device=device)
 
+    follow = look.get("follow_light")
+    follow_op = None
+    if follow:
+        fill = UsdLux.SphereLight.Define(env.sim.stage, "/World/FollowLight")
+        fill.CreateRadiusAttr(float(follow.get("radius", 0.25)))
+        fill.CreateIntensityAttr(float(follow.get("intensity", 1500.0)))
+        fill.CreateEnableColorTemperatureAttr(True)
+        fill.CreateColorTemperatureAttr(float(follow.get("color_temperature_k", 5200.0)))
+        follow_op = UsdGeom.Xformable(fill.GetPrim()).AddTranslateOp()
+
     def spin() -> None:
         target = torch.full((1, len(rotor_joints)), look.get("prop_visual_rad_s", 40.0), device=device)
         robot.set_joint_velocity_target(target, joint_ids=rotor_joints)
 
+    def safe_eye(eye: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        """Pull the camera in front of any geometry between the target and the desired eye."""
+        offset = eye - target
+        distance = float(torch.linalg.norm(offset))
+        if distance < 1e-3:
+            return eye
+        direction = (offset / distance).reshape(1, 1, 3).contiguous()
+        _, hit, _, _ = raycast_mesh(target.reshape(1, 1, 3).contiguous(), direction, cloud.mesh,
+                                    max_dist=distance + 0.4, return_distance=True)
+        hit_distance = float(hit[0, 0])
+        if math.isfinite(hit_distance) and hit_distance < distance + 0.35:
+            return target + offset / distance * max(0.35, hit_distance - 0.35)
+        return eye
+
     def place(eye: torch.Tensor, target: torch.Tensor, stiffness: float | None) -> None:
+        eye = safe_eye(eye, target)
         if rig["eye"] is None or stiffness is None:
             rig["eye"], rig["target"] = eye.clone(), target.clone()
         else:
@@ -495,6 +563,8 @@ def film(env, policy, look, markers, cloud, fpv, overlay, writer, subframes: int
         pos = robot.data.root_pos_w[0]
         set_camera_optics(env.sim.stage, focal, f_stop, float(torch.linalg.norm(rig["eye"] - pos)))
         fpv.update_pose(pos, robot.data.root_quat_w[0])
+        if follow_op is not None:
+            follow_op.Set(Gf.Vec3d(float(pos[0]), float(pos[1]), float(pos[2]) + float(follow.get("height_m", 1.3))))
         for _ in range(subframes):
             env.sim.render()
         frame = env.render(recompute=True)
@@ -511,6 +581,17 @@ def film(env, policy, look, markers, cloud, fpv, overlay, writer, subframes: int
                                 (float(goal[0]), float(goal[1])), max(0.0, alpha))
         if args_cli.still is not None:
             Image.fromarray(image).save(args_cli.still)
+            if args_cli.sweep:
+                key, values = args_cli.sweep.split("=", 1)
+                for value in values.split(","):
+                    carb.settings.get_settings().set(key, yaml.safe_load(value))
+                    for _ in range(subframes + 6):
+                        env.sim.render()
+                    swept = env.render(recompute=True)
+                    out = args_cli.still.with_name(f"{args_cli.still.stem}_{key.split('/')[-1]}_{value}.png")
+                    Image.fromarray(overlay.compose(swept[..., :3], fpv.image(), path, (float(pos[0]), float(pos[1]), yaw),
+                                                    (float(goal[0]), float(goal[1])), 0.0)).save(out)
+                    print(f"[render] sweep still {out}", flush=True)
             return True
         writer.append_data(image)
         state["frames"] += 1
@@ -533,8 +614,8 @@ def film(env, policy, look, markers, cloud, fpv, overlay, writer, subframes: int
     # Shot 1: establishing view down the hall toward the racks, slow push-in.
     for k in range(int(3.2 / env.step_dt)):
         u = k * env.step_dt / 3.2
-        eye = start - heading * (6.0 - 1.5 * u) + side * 1.2 + up * (3.2 - 0.8 * u)
-        place(eye, start + heading * 8.0 + up * 1.0, None)
+        eye = start - heading * (3.6 - 1.0 * u) + side * 1.1 + up * (1.4 - 0.4 * u)
+        place(eye, start + heading * 6.0 + up * 0.7, None)
         obs, *_ = step(hover_cmd)
         overlays()
         if args_cli.still is not None:

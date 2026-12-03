@@ -43,7 +43,7 @@ reset:
   start_height_m: 0.5
   goal_height_m: 1.5
   min_height_m: 0.1
-  max_height_m: 4.0
+  max_height_m: 3.0          # run B: was 4.0; shelves at 2.5 m
   start_yaw_noise_rad: 0.35
   routes_per_layout: 32
 
@@ -84,8 +84,10 @@ reward:
   vertical_velocity_penalty_weight: 1.0
   alive_penalty: 0.01
   target_speed_mps: 2.5
-  overspeed_penalty_weight: 1.0     # squared speed above target_speed_mps
+  overspeed_penalty_weight: 4.0     # squared speed above target_speed_mps (run B: was 1.0)
   hold_bonus_weight: 5.0            # per second inside the hold sphere below hold_speed_mps
   approach_brake_accel_mps2: 1.5    # braking profile v_max(d) = sqrt(2 a d)
   approach_speed_penalty_weight: 2.0
   approach_zone_m: 3.0              # forward-velocity reward fades out inside this distance
+  altitude_penalty_weight: 4.0      # run B: per s and m outside goal height +- tolerance (after 1.5 s)
+  altitude_tolerance_m: 0.3

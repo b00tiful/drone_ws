@@ -56,9 +56,9 @@ sensors:
 
 # Visual-only sensors for the video (scripts/render_demo.py).
 fpv_camera:
-  offset_m: [0.0723, 0.0, 0.0196]
-  pitch_deg: 12.0                         # looks slightly up like an FPV camera
-  focal_length_mm: 10.0
+  offset_m: [0.125, 0.0, 0.03]            # just ahead of the CAD camera so the prop ducts stay out of frame
+  pitch_deg: 8.0                          # looks slightly up like an FPV camera
+  focal_length_mm: 14.0
   resolution: [640, 360]
 
 controller:

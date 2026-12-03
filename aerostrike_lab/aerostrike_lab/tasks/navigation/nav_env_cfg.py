@@ -93,6 +93,8 @@ DEFAULT_HOLD_BONUS_WEIGHT = 0.0
 DEFAULT_APPROACH_BRAKE_ACCEL_MPS2 = 1.5
 DEFAULT_APPROACH_SPEED_PENALTY_WEIGHT = 0.0
 DEFAULT_APPROACH_ZONE_M = 0.0
+DEFAULT_ALTITUDE_PENALTY_WEIGHT = 0.0
+DEFAULT_ALTITUDE_TOLERANCE_M = 0.3
 
 
 @dataclass(frozen=True)
@@ -160,6 +162,8 @@ class NavigationSettings:
     approach_brake_accel_mps2: float = DEFAULT_APPROACH_BRAKE_ACCEL_MPS2
     approach_speed_penalty_weight: float = DEFAULT_APPROACH_SPEED_PENALTY_WEIGHT
     approach_zone_m: float = DEFAULT_APPROACH_ZONE_M
+    altitude_penalty_weight: float = DEFAULT_ALTITUDE_PENALTY_WEIGHT
+    altitude_tolerance_m: float = DEFAULT_ALTITUDE_TOLERANCE_M
 
 
 def _as_section(data: dict[str, Any], key: str) -> dict[str, Any]:
@@ -303,6 +307,8 @@ def load_navigation_settings(config_path: Path | str = DEFAULT_CONFIG_PATH) -> N
             reward.get("approach_speed_penalty_weight", DEFAULT_APPROACH_SPEED_PENALTY_WEIGHT)
         ),
         approach_zone_m=float(reward.get("approach_zone_m", DEFAULT_APPROACH_ZONE_M)),
+        altitude_penalty_weight=float(reward.get("altitude_penalty_weight", DEFAULT_ALTITUDE_PENALTY_WEIGHT)),
+        altitude_tolerance_m=float(reward.get("altitude_tolerance_m", DEFAULT_ALTITUDE_TOLERANCE_M)),
     )
 
 
@@ -399,6 +405,8 @@ class AeroStrikeNavigationEnvCfg(DirectRLEnvCfg):
     approach_brake_accel_mps2 = _NAV_SETTINGS.approach_brake_accel_mps2
     approach_speed_penalty_weight = _NAV_SETTINGS.approach_speed_penalty_weight
     approach_zone_m = _NAV_SETTINGS.approach_zone_m
+    altitude_penalty_weight = _NAV_SETTINGS.altitude_penalty_weight
+    altitude_tolerance_m = _NAV_SETTINGS.altitude_tolerance_m
     ray_sensor_settings: RaySensorSettings = _RAY_SENSOR_SETTINGS
 
 
@@ -571,6 +579,7 @@ _SCALAR_SETTING_FIELDS = (
     "yaw_mode", "contact_force_threshold_n", "start_yaw_noise_rad", "routes_per_layout",
     "observation_mode", "success_mode", "hold_speed_mps", "hold_time_s", "hold_bonus_weight",
     "approach_brake_accel_mps2", "approach_speed_penalty_weight", "approach_zone_m",
+    "altitude_penalty_weight", "altitude_tolerance_m",
 )
 
 

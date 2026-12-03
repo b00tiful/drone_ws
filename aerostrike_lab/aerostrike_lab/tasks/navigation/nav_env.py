@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import gymnasium as gym
@@ -115,6 +116,7 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
                 "alive",
                 "hold",
                 "approach",
+                "altitude",
             ]
         }
         self._episode_closest_goal_distance_m = torch.full(
@@ -300,8 +302,9 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
             banks = []
             for i, layout in enumerate(self._warehouse_layouts):
                 own = (tuple(layout.start_position[:2]), tuple(layout.goal_position[:2]))
+                train_racks = replace(rack_settings, route_min_distance_m=rack_settings.train_route_min_distance_m)
                 extra = [] if self.cfg.routes_per_layout <= 1 else sample_rack_routes(
-                    layout, rack_settings, self.cfg.routes_per_layout - 1, layout.seed * 7919 + i + 1
+                    layout, train_racks, self.cfg.routes_per_layout - 1, layout.seed * 7919 + i + 1
                 )
                 banks.append([own] + extra)
         else:
@@ -642,6 +645,11 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
             "alive": -torch.full((self.num_envs,), self.cfg.alive_penalty * self.step_dt, device=self.device),
             "hold": self.cfg.hold_bonus_weight * self._holding.float() * self.step_dt,
             "approach": -self.cfg.approach_speed_penalty_weight * approach_excess.square() * self.step_dt,
+            # stay in the goal's altitude band (between the rack shelves) except on the way up from the start
+            "altitude": -self.cfg.altitude_penalty_weight
+            * (torch.abs(goal_delta_w[:, 2]) - self.cfg.altitude_tolerance_m).clamp_min(0.0)
+            * (self._episode_steps > 75).float()
+            * self.step_dt,
         }
         reward = torch.sum(torch.stack(list(rewards.values())), dim=0)
         for key, value in rewards.items():

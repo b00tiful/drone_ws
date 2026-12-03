@@ -75,21 +75,26 @@ looks:
     prop_visual_rad_s: 40.0
     ambient_intensity: 0.0      # dome light off: darkness between the practicals
     practicals:
-      intensity_scale: 0.35     # x the NVIDIA RectLight intensity (400000)
-      color_temperature_k: 4300.0
+      intensity_scale: 0.25     # x the NVIDIA RectLight intensity (400000)
+      color_temperature_k: 4800.0
       warm_color_temperature_k: 3000.0
       warm_fraction: 0.2
-      off_fraction: 0.25        # a few fixtures off for contrast
+      off_fraction: 0.45        # many fixtures off: night shift, pools of light between dark gaps
+      cone_angle_deg: 35.0      # shaped down-lights: pools of light on the floor
+      cone_softness: 0.35
       seed: 3
     accent_lights:              # warm spill at the far wall and between rack rows (SphereLight)
-      - {position: [-2.5, 30.0, 2.2], radius: 0.4, intensity: 60000.0, color_temperature_k: 2800.0}
-      - {position: [-18.0, 30.0, 2.2], radius: 0.4, intensity: 50000.0, color_temperature_k: 2800.0}
+      - {position: [-2.5, 30.0, 2.2], radius: 0.4, intensity: 35000.0, color_temperature_k: 2800.0}
+      - {position: [-18.0, 30.0, 2.2], radius: 0.4, intensity: 30000.0, color_temperature_k: 2800.0}
+    follow_light: {intensity: 1500.0, radius: 0.25, height_m: 1.3, color_temperature_k: 5200.0}  # soft fill above the drone
     goal_rgb: [0.25, 1.0, 0.6]
     trail_rgb: [0.25, 0.6, 1.0]
     lidar_rgb: [0.0, 0.85, 1.0]
     lidar_channels: 16
     lidar_azimuths: 120
     lidar_history: 3
+    lidar_point_radius_m: 0.009
+    lidar_glow: 2.5
     fpv:
       width_fraction: 0.25
       frame_rgb: [200, 205, 210]
@@ -104,10 +109,11 @@ looks:
     hover_orbit: {radius_m: 1.7, height_m: 0.35, arc_deg: 140.0, seconds: 4.5}
     rtx:
       /rtx/post/tonemap/op: 6                    # ACES
+      /rtx/sceneDb/ambientLightIntensity: 0.0    # no built-in ambient fill: darkness between practicals
       /rtx/post/histogram/enabled: false
-      /rtx/post/tonemap/filmIso: 400.0
-      /rtx/post/tonemap/cameraShutter: 30.0
-      /rtx/post/tonemap/fNumber: 2.0
+      /rtx/post/tonemap/filmIso: 800.0         # Kit default exposure is ISO 100, 1/50 s, f/5 (night: ISO 800)
+      /rtx/post/tonemap/cameraShutter: 50.0
+      /rtx/post/tonemap/fNumber: 4.0
       /rtx/post/motionblur/enabled: true
       /rtx/post/motionblur/maxBlurDiameterFraction: 0.01
       /rtx/post/lensFlares/enabled: false

@@ -62,6 +62,7 @@ class RackSettings:
     aisle_clutter_probability: float = 0.3
     clutter_spacing_m: float = 2.2
     route_min_distance_m: float = 25.0
+    train_route_min_distance_m: float = 25.0  # extra (training) routes may be shorter: earlier success signal
     route_max_distance_m: float = 40.0
     route_line_clearance_m: float = 0.7
     route_detour_probability: float = 0.3

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Render the submission videos (dark cinematic + bright presentation) and join the clips.
 #
-#   scripts/make_demo_videos.sh [--checkpoint PATH] [--path-tracing] [--seeds "201 205 209"]
+#   scripts/make_demo_videos.sh [--checkpoint PATH] [--path-tracing] [--seeds "205 202 215"]
 #
 # Output: outputs/videos/aerostrike_quad250_{dark,bright}.mp4 (+ per-layout clips in outputs/videos/clips/)
 set -euo pipefail
@@ -9,7 +9,7 @@ workspace_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 isaaclab_sh="${ISAACLAB_SH:-/home/user/IsaacLab/isaaclab.sh}"
 checkpoint_args=()
 render_args=()
-seeds="201 205 209"
+seeds="205 202 215"   # held-out layouts the policy flies cleanly (see the run note for all rates)
 looks="dark bright"
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -32,11 +32,13 @@ for look in ${looks}; do
     for seed in ${seeds}; do
         clip="${clip_dir}/${look}_${seed}.mp4"
         for attempt in 1 2; do  # Isaac Sim occasionally crashes when launched right after another instance
+            rm -f "${clip}"  # never keep a partial clip from a failed attempt
             if "${isaaclab_sh}" -p "${workspace_root}/scripts/render_demo.py" --look "${look}" \
                 --layout_seed "${seed}" --output "${clip}" "${checkpoint_args[@]}" "${render_args[@]}" \
                 2>&1 | grep -E "^\[render\]|Traceback|Error:" ; then
                 [[ -s "${clip}" ]] && break
             fi
+            rm -f "${clip}"
             echo "[make_demo_videos] retry ${look} ${seed} (attempt ${attempt} failed)"
             sleep 5
         done

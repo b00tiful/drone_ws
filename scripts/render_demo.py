@@ -299,6 +299,8 @@ def film_episode(env, policy, markers, hud, writer, look, seed, goal_radius, sub
         frame = env.render(recompute=True)
         if frame is None or frame.size == 0:
             return
+        if float(frame[..., :3].max()) < 8:  # renderer failed (e.g. out of GPU memory): never film black
+            raise RuntimeError("rendered frame is black; check the log for RTX errors (GPU memory?)")
         frame = hud.draw(frame[..., :3], phase, telemetry(env), title, title_alpha)
         if args_cli.still is not None:
             Image.fromarray(frame).save(args_cli.still)

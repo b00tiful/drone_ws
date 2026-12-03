@@ -7,6 +7,7 @@
 #include "aerostrike_pkg/observation_builder_core.hpp"
 
 #include <chrono>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -16,6 +17,9 @@
 #include <geometry_msgs/msg/point_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/imu.hpp>
+#include <sensor_msgs/msg/range.hpp>
 #include <std_msgs/msg/float32_multi_array.hpp>
 
 namespace aerostrike_pkg
@@ -24,6 +28,9 @@ namespace
 {
 using geometry_msgs::msg::PointStamped;
 using nav_msgs::msg::Odometry;
+using sensor_msgs::msg::Image;
+using sensor_msgs::msg::Imu;
+using sensor_msgs::msg::Range;
 using std_msgs::msg::Float32MultiArray;
 
 double declare_double_parameter(
@@ -83,6 +90,22 @@ public:
     if (publish_rate_hz <= 0.0) {
       throw std::invalid_argument("publish_rate_hz must be positive");
     }
+    observation_mode_ = declare_string_parameter(*this, "observation_mode", "legacy");
+    if (observation_mode_ != "legacy" && observation_mode_ != "sensors") {
+      throw std::invalid_argument("observation_mode must be 'legacy' or 'sensors'");
+    }
+    sensor_config_.lidar_count =
+      static_cast<std::size_t>(declare_int_parameter(*this, "lidar_count", 48));
+    sensor_config_.lidar_max_range_m = declare_double_parameter(*this, "lidar_max_range_m", 12.0);
+    sensor_config_.depth_width =
+      static_cast<std::size_t>(declare_int_parameter(*this, "depth_width", 16));
+    sensor_config_.depth_height =
+      static_cast<std::size_t>(declare_int_parameter(*this, "depth_height", 12));
+    sensor_config_.depth_max_range_m = declare_double_parameter(*this, "depth_max_range_m", 8.0);
+    sensor_config_.range_min_m = declare_double_parameter(*this, "range_min_m", 0.05);
+    sensor_config_.range_max_m = declare_double_parameter(*this, "range_max_m", 8.0);
+    sensor_config_.flow_scale_mps = declare_double_parameter(*this, "flow_scale_mps", 3.0);
+    sensor_config_.goal_distance_normalizer_m = config_.goal_distance_normalizer_m;
 
     observation_pub_ = create_publisher<Float32MultiArray>(
       observation_topic,
@@ -104,6 +127,10 @@ public:
       rclcpp::QoS(1).reliable(),
       [this](const Float32MultiArray::SharedPtr msg) {handle_previous_action(msg);});
 
+    if (observation_mode_ == "sensors") {
+      create_sensor_subscriptions();
+    }
+
     timer_ = create_wall_timer(
       std::chrono::duration<double>(1.0 / publish_rate_hz),
       [this]() {publish_observation();});
@@ -120,6 +147,76 @@ public:
   }
 
 private:
+  void create_sensor_subscriptions()
+  {
+    const auto qos = rclcpp::SensorDataQoS();
+    lidar_sub_ = create_subscription<Float32MultiArray>(
+      declare_string_parameter(*this, "lidar_topic", "/aerostrike/lidar"), qos,
+      [this](const Float32MultiArray::SharedPtr msg) {
+        if (msg->data.size() == sensor_config_.lidar_count) {
+          sensor_input_.lidar_m = msg->data;
+          have_lidar_ = true;
+        }
+      });
+    depth_sub_ = create_subscription<Image>(
+      declare_string_parameter(*this, "depth_topic", "/aerostrike/depth"), qos,
+      [this](const Image::SharedPtr msg) {handle_depth(msg);});
+    range_sub_ = create_subscription<Range>(
+      declare_string_parameter(*this, "range_topic", "/aerostrike/range_down"), qos,
+      [this](const Range::SharedPtr msg) {
+        sensor_input_.range_m = msg->range;
+        have_range_ = true;
+      });
+    flow_sub_ = create_subscription<Float32MultiArray>(
+      declare_string_parameter(*this, "flow_topic", "/aerostrike/flow"), qos,
+      [this](const Float32MultiArray::SharedPtr msg) {
+        if (msg->data.size() == 3U) {
+          sensor_input_.flow = Vector3{msg->data[0], msg->data[1], msg->data[2]};
+          have_flow_ = true;
+        }
+      });
+    imu_sub_ = create_subscription<Imu>(
+      declare_string_parameter(*this, "imu_topic", "/aerostrike/imu"), qos,
+      [this](const Imu::SharedPtr msg) {
+        sensor_input_.gyro =
+        Vector3{msg->angular_velocity.x, msg->angular_velocity.y, msg->angular_velocity.z};
+        sensor_input_.specific_force = Vector3{
+          msg->linear_acceleration.x, msg->linear_acceleration.y, msg->linear_acceleration.z};
+        have_imu_ = true;
+      });
+    baro_sub_ = create_subscription<Float32MultiArray>(
+      declare_string_parameter(*this, "baro_velocity_topic", "/aerostrike/baro_vz"), qos,
+      [this](const Float32MultiArray::SharedPtr msg) {
+        if (!msg->data.empty()) {
+          sensor_input_.vertical_velocity_mps = msg->data[0];
+          have_baro_ = true;
+        }
+      });
+  }
+
+  void handle_depth(const Image::SharedPtr msg)
+  {
+    const std::size_t count = sensor_config_.depth_width * sensor_config_.depth_height;
+    if (msg->encoding != "32FC1" || msg->width != sensor_config_.depth_width ||
+      msg->height != sensor_config_.depth_height || msg->data.size() < count * sizeof(float))
+    {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 2000,
+        "Ignoring depth image %ux%u %s; expected %zux%zu 32FC1",
+        msg->width, msg->height, msg->encoding.c_str(),
+        sensor_config_.depth_width, sensor_config_.depth_height);
+      return;
+    }
+    sensor_input_.depth_m.resize(count);
+    for (std::size_t row = 0; row < sensor_config_.depth_height; ++row) {
+      const auto * source = msg->data.data() + row * msg->step;
+      std::memcpy(
+        sensor_input_.depth_m.data() + row * sensor_config_.depth_width, source,
+        sensor_config_.depth_width * sizeof(float));
+    }
+    have_depth_ = true;
+  }
+
   void handle_odometry(const Odometry::SharedPtr msg)
   {
     ObservationBuilderInput next = latest_input_.value_or(ObservationBuilderInput{});
@@ -194,6 +291,10 @@ private:
 
   void publish_observation()
   {
+    if (observation_mode_ == "sensors") {
+      publish_sensor_observation();
+      return;
+    }
     if (!have_odometry_ || !have_ray_distances_ || !have_goal_ || !latest_input_.has_value()) {
       RCLCPP_WARN_THROTTLE(
         get_logger(),
@@ -220,12 +321,57 @@ private:
     }
   }
 
+  void publish_sensor_observation()
+  {
+    const bool ready = have_odometry_ && have_goal_ && have_lidar_ && have_depth_ &&
+      have_range_ && have_flow_ && have_imu_ && have_baro_ && latest_input_.has_value();
+    if (!ready) {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 2000,
+        "Waiting for sensors: odom=%d goal=%d lidar=%d depth=%d range=%d flow=%d imu=%d baro=%d",
+        have_odometry_, have_goal_, have_lidar_, have_depth_, have_range_, have_flow_, have_imu_,
+        have_baro_);
+      return;
+    }
+    const ObservationBuilderInput & pose = latest_input_.value();
+    sensor_input_.position_w = pose.position_w;
+    sensor_input_.orientation_wb = pose.orientation_wb;
+    sensor_input_.goal_w = pose.goal_w;
+    sensor_input_.previous_action = pose.previous_action;
+    try {
+      Float32MultiArray msg;
+      msg.data = build_sensor_observation(sensor_config_, sensor_input_);
+      observation_pub_->publish(msg);
+    } catch (const std::exception & error) {
+      RCLCPP_ERROR_THROTTLE(
+        get_logger(), *get_clock(), 2000, "Failed to build sensor observation: %s", error.what());
+    }
+  }
+
   std::size_t expected_observation_size() const
   {
+    if (observation_mode_ == "sensors") {
+      return sensor_observation_size(sensor_config_);
+    }
     return config_.ray_count + 17U;
   }
 
   ObservationBuilderConfig config_;
+  SensorObservationConfig sensor_config_;
+  SensorObservationInput sensor_input_;
+  std::string observation_mode_{"legacy"};
+  bool have_lidar_{false};
+  bool have_depth_{false};
+  bool have_range_{false};
+  bool have_flow_{false};
+  bool have_imu_{false};
+  bool have_baro_{false};
+  rclcpp::Subscription<Float32MultiArray>::SharedPtr lidar_sub_;
+  rclcpp::Subscription<Image>::SharedPtr depth_sub_;
+  rclcpp::Subscription<Range>::SharedPtr range_sub_;
+  rclcpp::Subscription<Float32MultiArray>::SharedPtr flow_sub_;
+  rclcpp::Subscription<Imu>::SharedPtr imu_sub_;
+  rclcpp::Subscription<Float32MultiArray>::SharedPtr baro_sub_;
   std::optional<ObservationBuilderInput> latest_input_;
   bool have_odometry_{false};
   bool have_ray_distances_{false};

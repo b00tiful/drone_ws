@@ -40,6 +40,8 @@ def parse_args() -> argparse.Namespace:
         "--summary", type=Path, default=WORKSPACE_ROOT / "cad" / "aerostrike_quad250" / "robot_summary.json"
     )
     parser.add_argument("--plot", type=Path, default=None, help="Write a step-response figure here.")
+    parser.add_argument("--step_mps", type=float, default=5.0,
+                        help="Forward/brake step size (Quad-250: 5 m/s action limit, CWU: 3 m/s).")
     return parser.parse_args()
 
 
@@ -116,13 +118,14 @@ def main() -> int:
     inertia = torch.tensor([summary["body_inertia_kgm2"]], dtype=torch.float)
     controller = QuadrotorFlightController(settings, mass, inertia, rotors, spin, GRAVITY, DT)
 
+    step = args.step_mps
     scenarios = {
         "hover": ({"velocity": lambda t: (0.0, 0.0, 0.0), "yaw": lambda t: 0.0}, 3.0),
-        "forward_5mps": ({"velocity": lambda t: (5.0 if t > 0.5 else 0.0, 0.0, 0.0), "yaw": lambda t: 0.0}, 4.0),
+        "forward_5mps": ({"velocity": lambda t: (step if t > 0.5 else 0.0, 0.0, 0.0), "yaw": lambda t: 0.0}, 4.0),
         "climb_1mps": ({"velocity": lambda t: (0.0, 0.0, 1.0 if t > 0.5 else 0.0), "yaw": lambda t: 0.0}, 3.0),
         "yaw_90deg": ({"velocity": lambda t: (0.0, 0.0, 0.0), "yaw": lambda t: math.pi / 2 if t > 0.5 else 0.0}, 4.0),
         "brake_from_5mps": (
-            {"velocity": lambda t: (5.0 if t < 2.0 else 0.0, 0.0, 0.0), "yaw": lambda t: 0.0}, 5.0
+            {"velocity": lambda t: (step if t < 2.0 else 0.0, 0.0, 0.0), "yaw": lambda t: 0.0}, 5.0
         ),
     }
     logs = {name: simulate(controller, summary, sc, secs) for name, (sc, secs) in scenarios.items()}
@@ -136,9 +139,11 @@ def main() -> int:
     metrics = {
         "hover_altitude_drift_m": abs(hover["z"][-1]),
         "hover_hover_thrust_pct": 100.0 * hover["thrust"][-1][0] / settings.motor_max_thrust_n,
-        "forward_rise_time_90pct_s": first_time(fwd, lambda v, y: v[0] >= 4.5) - 0.5,
-        "forward_overshoot_pct": max(0.0, 100.0 * (max(fwd_vx) - 5.0) / 5.0),
-        "forward_final_error_mps": abs(fwd_vx[-1] - 5.0),
+        "forward_rise_time_90pct_s": first_time(fwd, lambda v, y: v[0] >= 0.9 * step) - 0.5,
+        "forward_overshoot_pct": max(0.0, 100.0 * (max(fwd_vx) - step) / step),
+        "forward_final_error_mps": abs(fwd_vx[-1] - step),
+        "forward_mean_accel_10_90_mps2": 0.8 * step / max(
+            first_time(fwd, lambda v, y: v[0] >= 0.9 * step) - first_time(fwd, lambda v, y: v[0] >= 0.1 * step), 1e-3),
         "forward_max_tilt_deg": max(fwd["tilt_deg"]),
         "forward_altitude_loss_m": max(0.0, -min(fwd["z"])),
         "climb_rise_time_90pct_s": first_time(climb, lambda v, y: v[2] >= 0.9) - 0.5,
@@ -155,7 +160,8 @@ def main() -> int:
 
     criteria = {
         "hover_altitude_drift_m": 0.05,
-        "forward_rise_time_90pct_s": 1.5,
+        "forward_rise_time_90pct_s": 0.9 * step / settings.max_horizontal_accel_mps2 + 0.75,
+        "forward_mean_accel_10_90_mps2": settings.max_horizontal_accel_mps2 * 1.05,
         "forward_overshoot_pct": 10.0,
         "forward_final_error_mps": 0.15,
         "forward_max_tilt_deg": settings.max_tilt_deg + 3.0,
@@ -163,7 +169,7 @@ def main() -> int:
         "climb_rise_time_90pct_s": 1.0,
         "yaw_rise_time_90pct_s": 2.0,
         "yaw_overshoot_deg": 8.0,
-        "brake_stop_time_s": 2.0,
+        "brake_stop_time_s": step / settings.max_horizontal_accel_mps2 + 1.0,
         "brake_final_speed_mps": 0.1,
     }
     failed = False
@@ -181,8 +187,8 @@ def main() -> int:
 
         fig, axes = plt.subplots(1, 3, figsize=(13, 3.6))
         axes[0].plot(fwd["t"], fwd_vx, color="#1f6feb", label="v_x")
-        axes[0].plot(fwd["t"], [5.0 if t > 0.5 else 0.0 for t in fwd["t"]], "--", color="#888", label="command")
-        axes[0].set_title("Forward velocity step (5 m/s)")
+        axes[0].plot(fwd["t"], [step if t > 0.5 else 0.0 for t in fwd["t"]], "--", color="#888", label="command")
+        axes[0].set_title(f"Forward velocity step ({step:g} m/s)")
         axes[0].set_xlabel("time [s]")
         axes[0].set_ylabel("m/s")
         axes[0].legend(frameon=False)

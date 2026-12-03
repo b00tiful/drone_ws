@@ -13,6 +13,7 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(yaml_cpp_vendor REQUIRED)
 
@@ -55,7 +56,7 @@ ament_target_dependencies(goal_publisher rclcpp geometry_msgs)
 
 add_executable(observation_builder src/observation_builder.cpp)
 target_compile_features(observation_builder PRIVATE cxx_std_17)
-ament_target_dependencies(observation_builder rclcpp geometry_msgs nav_msgs std_msgs)
+ament_target_dependencies(observation_builder rclcpp geometry_msgs nav_msgs sensor_msgs std_msgs)
 target_link_libraries(observation_builder observation_builder_core)
 
 add_executable(command_adapter src/command_adapter.cpp)

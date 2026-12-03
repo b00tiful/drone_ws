@@ -1,0 +1,17 @@
+# Real NVIDIA warehouse for CWU evaluation and filming (nav env scene_variant "nvidia").
+# One reference copy per env under /World/Warehouses/env_<i>/Warehouse; routes from routes_config
+# (env i starts on route i mod N). Measured with scripts/inspect_environment.py.
+
+warehouse:
+  scene_variant: "nvidia"
+  arena_size_m: [32.0, 54.0]
+  wall_height_m: 9.3
+  target_altitude_m: 1.5
+  lighting:
+    intensity: 850.0
+    ambient_intensity_scale: 0.3      # training-style ambient; the night renderer overrides it
+    color: [0.80, 0.82, 0.85]
+
+nvidia:
+  usd: "Simple_Warehouse/full_warehouse.usd"   # under ISAAC_NUCLEUS_DIR/Environments
+  routes_config: "configs/real_warehouse_routes.yaml"

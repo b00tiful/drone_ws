@@ -159,4 +159,103 @@ std::vector<float> build_policy_observation(
       1.0)));
   return observation;
 }
+std::size_t sensor_observation_size(const SensorObservationConfig & config)
+{
+  return config.lidar_count + config.depth_width * config.depth_height + 1U + 3U + 3U + 3U + 1U +
+         kGoalDirectionSize + kGoalDistanceSize + kPreviousActionSize;
+}
+
+std::vector<float> build_sensor_observation(
+  const SensorObservationConfig & config,
+  const SensorObservationInput & input)
+{
+  const std::size_t depth_count = config.depth_width * config.depth_height;
+  if (config.lidar_count == 0U || depth_count == 0U) {
+    throw std::invalid_argument("lidar_count and depth size must be positive");
+  }
+  if (config.lidar_max_range_m <= 0.0 || config.depth_max_range_m <= 0.0 ||
+    config.range_max_m <= 0.0 || config.flow_scale_mps <= 0.0 ||
+    config.goal_distance_normalizer_m <= 0.0)
+  {
+    throw std::invalid_argument("sensor ranges and normalizers must be positive");
+  }
+  if (input.lidar_m.size() != config.lidar_count) {
+    throw std::invalid_argument(
+            "lidar size " + std::to_string(input.lidar_m.size()) + " does not match " +
+            std::to_string(config.lidar_count));
+  }
+  if (input.depth_m.size() != depth_count) {
+    throw std::invalid_argument(
+            "depth size " + std::to_string(input.depth_m.size()) + " does not match " +
+            std::to_string(depth_count));
+  }
+  if (input.previous_action.size() != kPreviousActionSize) {
+    throw std::invalid_argument("previous_action must contain exactly 3 values");
+  }
+
+  std::vector<float> observation;
+  observation.reserve(sensor_observation_size(config));
+  for (const float value : input.lidar_m) {
+    const double distance_m =
+      std::isfinite(value) ? static_cast<double>(value) : config.lidar_max_range_m;
+    observation.push_back(
+      static_cast<float>(clamp(distance_m, 0.0, config.lidar_max_range_m) /
+      config.lidar_max_range_m));
+  }
+  for (const float value : input.depth_m) {
+    const double depth = std::isfinite(value) ? static_cast<double>(value) : 0.0;
+    observation.push_back(
+      static_cast<float>(clamp(depth, 0.0, config.depth_max_range_m) / config.depth_max_range_m));
+  }
+  const double range = std::isfinite(input.range_m) ? input.range_m : config.range_max_m;
+  observation.push_back(
+    static_cast<float>(clamp(range, config.range_min_m, config.range_max_m) / config.range_max_m));
+
+  const bool flow_valid = input.flow.z > 0.5;
+  observation.push_back(
+    static_cast<float>(flow_valid ? input.flow.x /
+    config.flow_scale_mps : 0.0));
+  observation.push_back(
+    static_cast<float>(flow_valid ? input.flow.y /
+    config.flow_scale_mps : 0.0));
+  observation.push_back(flow_valid ? 1.0F : 0.0F);
+
+  append_vector(observation, input.gyro);
+  const double force_norm = std::sqrt(
+    input.specific_force.x * input.specific_force.x +
+    input.specific_force.y * input.specific_force.y +
+    input.specific_force.z * input.specific_force.z);
+  if (force_norm > kEpsilon) {
+    append_vector(
+      observation,
+      Vector3{
+        -input.specific_force.x / force_norm,
+        -input.specific_force.y / force_norm,
+        -input.specific_force.z / force_norm,
+      });
+  } else {
+    append_vector(observation, Vector3{0.0, 0.0, -1.0});
+  }
+  observation.push_back(static_cast<float>(input.vertical_velocity_mps));
+
+  const Vector3 goal_delta_w{
+    input.goal_w.x - input.position_w.x,
+    input.goal_w.y - input.position_w.y,
+    input.goal_w.z - input.position_w.z,
+  };
+  const Vector3 goal_delta_b = rotate_world_to_body(input.orientation_wb, goal_delta_w);
+  const double goal_distance = std::sqrt(
+    goal_delta_b.x * goal_delta_b.x + goal_delta_b.y * goal_delta_b.y + goal_delta_b.z *
+    goal_delta_b.z);
+  const double scale = goal_distance > kEpsilon ? 1.0 / goal_distance : 0.0;
+  append_vector(
+    observation,
+    Vector3{goal_delta_b.x * scale, goal_delta_b.y * scale, goal_delta_b.z * scale});
+  observation.push_back(
+    static_cast<float>(clamp(goal_distance / config.goal_distance_normalizer_m, 0.0, 1.0)));
+  for (const float value : input.previous_action) {
+    observation.push_back(static_cast<float>(clamp(value, -1.0, 1.0)));
+  }
+  return observation;
+}
 }  // namespace aerostrike_pkg

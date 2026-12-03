@@ -1,0 +1,26 @@
+# CWU policy (configs/navigation_cwu.yaml): 258-value observation from the onboard sensor topics
+# published by scripts/run_ros_runtime_sim.py --profile cwu. Must match the ONNX metadata layout.
+observation_builder:
+  ros__parameters:
+    observation_mode: "sensors"
+    odometry_topic: "/aerostrike/odom"        # pose only (ground-truth localisation, project rule)
+    goal_topic: "/aerostrike/goal"
+    previous_action_topic: "/aerostrike/policy_action"
+    observation_topic: "/aerostrike/policy_observation"
+    lidar_topic: "/aerostrike/lidar"          # std_msgs/Float32MultiArray, 48 ranges [m], ring-major
+    depth_topic: "/aerostrike/depth"          # sensor_msgs/Image 32FC1, 16 x 12 z-depth [m]
+    range_topic: "/aerostrike/range_down"     # sensor_msgs/Range
+    flow_topic: "/aerostrike/flow"            # std_msgs/Float32MultiArray [vx, vy, quality]
+    imu_topic: "/aerostrike/imu"              # sensor_msgs/Imu (gyro + specific force)
+    baro_velocity_topic: "/aerostrike/baro_vz"  # std_msgs/Float32MultiArray [vz]
+    publish_rate_hz: 50.0
+    ray_count: 48
+    lidar_count: 48
+    lidar_max_range_m: 12.0
+    depth_width: 16
+    depth_height: 12
+    depth_max_range_m: 8.0
+    range_min_m: 0.05
+    range_max_m: 8.0
+    flow_scale_mps: 3.0
+    goal_distance_normalizer_m: 40.0

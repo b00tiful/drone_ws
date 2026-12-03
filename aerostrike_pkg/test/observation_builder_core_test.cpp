@@ -124,4 +124,63 @@ TEST(ObservationBuilderCore, RejectsMalformedInputSizes)
   input.previous_action.pop_back();
   EXPECT_THROW(build_policy_observation(config, input), std::invalid_argument);
 }
+SensorObservationInput make_sensor_input()
+{
+  SensorObservationInput input;
+  input.lidar_m = std::vector<float>(48U, 6.0F);
+  input.depth_m = std::vector<float>(192U, 4.0F);
+  input.range_m = 1.5;
+  input.flow = Vector3{1.5, -0.3, 1.0};
+  input.gyro = Vector3{0.1, -0.2, 0.3};
+  input.specific_force = Vector3{0.0, 0.0, 9.81};
+  input.vertical_velocity_mps = 0.2;
+  input.position_w = Vector3{1.0, 2.0, 1.5};
+  input.goal_w = Vector3{21.0, 2.0, 1.5};
+  input.previous_action = std::vector<float>{0.5F, -0.25F, 0.0F};
+  return input;
+}
+
+TEST(ObservationBuilderCore, BuildsSensorLayoutMatchingTheCwuEnv)
+{
+  SensorObservationConfig config;
+  const SensorObservationInput input = make_sensor_input();
+  const std::vector<float> observation = build_sensor_observation(config, input);
+
+  ASSERT_EQ(observation.size(), 258U);
+  ASSERT_EQ(sensor_observation_size(config), 258U);
+  EXPECT_NEAR(observation[0], 0.5F, kTolerance);  // 6 m / 12 m
+  EXPECT_NEAR(observation[48], 0.5F, kTolerance);  // depth 4 m / 8 m
+  EXPECT_NEAR(observation[240], 1.5F / 8.0F, kTolerance);  // range
+  EXPECT_NEAR(observation[241], 0.5F, kTolerance);  // flow vx / 3
+  EXPECT_NEAR(observation[242], -0.1F, kTolerance);
+  EXPECT_NEAR(observation[243], 1.0F, kTolerance);  // quality
+  EXPECT_NEAR(observation[244], 0.1F, kTolerance);  // gyro
+  EXPECT_NEAR(observation[249], -1.0F, kTolerance);  // gravity direction z when level
+  EXPECT_NEAR(observation[250], 0.2F, kTolerance);  // vz
+  EXPECT_NEAR(observation[251], 1.0F, kTolerance);  // goal straight ahead
+  EXPECT_NEAR(observation[254], 0.5F, kTolerance);  // 20 m / 40 m
+  EXPECT_NEAR(observation[255], 0.5F, kTolerance);
+  EXPECT_NEAR(observation[256], -0.25F, kTolerance);
+}
+
+TEST(ObservationBuilderCore, ZeroesInvalidFlowAndSanitizesSensorValues)
+{
+  SensorObservationConfig config;
+  SensorObservationInput input = make_sensor_input();
+  input.flow = Vector3{2.0, 2.0, 0.0};
+  input.lidar_m[0] = std::numeric_limits<float>::quiet_NaN();
+  input.depth_m[0] = 100.0F;
+  input.range_m = 0.0;
+  const std::vector<float> observation = build_sensor_observation(config, input);
+
+  EXPECT_NEAR(observation[0], 1.0F, kTolerance);
+  EXPECT_NEAR(observation[48], 1.0F, kTolerance);
+  EXPECT_NEAR(observation[240], 0.05F / 8.0F, kTolerance);
+  EXPECT_NEAR(observation[241], 0.0F, kTolerance);
+  EXPECT_NEAR(observation[243], 0.0F, kTolerance);
+
+  input = make_sensor_input();
+  input.depth_m.pop_back();
+  EXPECT_THROW(build_sensor_observation(config, input), std::invalid_argument);
+}
 }  // namespace aerostrike_pkg

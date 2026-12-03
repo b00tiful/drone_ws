@@ -261,7 +261,7 @@ def _as_workspace_path(value: Any, default: Path) -> Path:
 
 def _scene_variant(value: Any, default: str) -> str:
     variant = str(value or default)
-    if variant not in ("warehouse", "hallway", "long_warehouse", "racks"):
+    if variant not in ("warehouse", "hallway", "long_warehouse", "racks", "nvidia"):
         return default
     return variant
 

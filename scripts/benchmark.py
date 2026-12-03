@@ -221,6 +221,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg, agent_cfg: dict) -> Non
     reward_term_sums: dict[str, float] = {}
     layout_results: dict[int, dict[str, float]] = {}
     speed_samples = 0
+    time_to_goal_sum = 0.0  # seconds to the hold-success event (CWU), successful episodes only
     steps = 0
 
     try:
@@ -305,6 +306,10 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg, agent_cfg: dict) -> Non
                         if key.startswith("reward/")
                     }
 
+                    if success and "success_step" in diagnostics:
+                        time_to_goal_sum += float(diagnostics["success_step"][diagnostic_index].detach().cpu()) * float(
+                            raw_env.unwrapped.step_dt
+                        )
                     completed += 1
                     successes += int(success)
                     collisions += int(collision)
@@ -452,6 +457,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg, agent_cfg: dict) -> Non
         print(f"[INFO]: Mean forward speed m/s: {mean_forward_speed:.3f}", flush=True)
         print(f"[INFO]: Mean vertical speed m/s: {mean_vertical_speed:.3f}", flush=True)
         print(f"[INFO]: Mean final goal distance m: {mean_final_goal_distance:.3f}", flush=True)
+        print(f"[INFO]: Mean time to goal s (successes): {time_to_goal_sum / max(successes, 1):.2f}", flush=True)
         print(f"[INFO]: Mean closest goal distance m: {mean_closest_goal_distance:.3f}", flush=True)
         print(f"[INFO]: Mean speed at closest goal m/s: {mean_speed_at_closest_goal:.3f}", flush=True)
         print(f"[INFO]: Mean min ray distance m: {mean_min_ray_distance:.3f}", flush=True)

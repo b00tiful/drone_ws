@@ -122,22 +122,21 @@ def build_policy_module(
 
             self.register_buffer("running_mean", scaler["running_mean"].float())
             self.register_buffer("running_variance", scaler["running_variance"].float())
-            self.net = torch.nn.Sequential(
-                torch.nn.Linear(observation_dim, 256),
-                torch.nn.ELU(),
-                torch.nn.Linear(256, 128),
-                torch.nn.ELU(),
-                torch.nn.Linear(128, 64),
-                torch.nn.ELU(),
+            # Hidden sizes come from the checkpoint (Quad-250: 256-128-64, CWU: 512-256-128).
+            layer_ids = sorted(
+                int(key.split(".")[1]) for key in policy if key.startswith("net_container.") and key.endswith(".weight")
             )
-            self.policy_layer = torch.nn.Linear(64, action_dim)
-
-            self.net[0].weight.data.copy_(policy["net_container.0.weight"])
-            self.net[0].bias.data.copy_(policy["net_container.0.bias"])
-            self.net[2].weight.data.copy_(policy["net_container.2.weight"])
-            self.net[2].bias.data.copy_(policy["net_container.2.bias"])
-            self.net[4].weight.data.copy_(policy["net_container.4.weight"])
-            self.net[4].bias.data.copy_(policy["net_container.4.bias"])
+            layers: list[Any] = []
+            in_dim = observation_dim
+            for layer_id in layer_ids:
+                weight = policy[f"net_container.{layer_id}.weight"]
+                linear = torch.nn.Linear(in_dim, weight.shape[0])
+                linear.weight.data.copy_(weight)
+                linear.bias.data.copy_(policy[f"net_container.{layer_id}.bias"])
+                layers += [linear, torch.nn.ELU()]
+                in_dim = weight.shape[0]
+            self.net = torch.nn.Sequential(*layers)
+            self.policy_layer = torch.nn.Linear(in_dim, action_dim)
             self.policy_layer.weight.data.copy_(policy["policy_layer.weight"])
             self.policy_layer.bias.data.copy_(policy["policy_layer.bias"])
 
@@ -179,7 +178,13 @@ def export_settings(yaml: Any, navigation_config_path: Path, quadrotor_config_pa
     observation_dim = int(env.get("observation_space", OBSERVATION_DIM))
     action_dim = int(env.get("action_space", ACTION_DIM))
     ray_count = int(sensor["ray_count"])
+    observation = section(navigation, "observation")
+    sensors = section(quadrotor, "sensors") if "sensors" in quadrotor else {}
     return {
+        "observation_mode": str(observation.get("mode", "legacy")),
+        "goal_distance_normalizer_m": float(observation.get("goal_distance_normalizer_m", 20.0)),
+        "lidar_max_range_m": float(sensor.get("max_range_m", 10.0)),
+        "sensors": sensors,
         "observation_dim": observation_dim,
         "action_dim": action_dim,
         "ray_count": ray_count,
@@ -194,12 +199,12 @@ def validate_settings_against_checkpoint(settings: dict[str, Any], checkpoint: d
     action_dim = settings["action_dim"]
     policy = checkpoint["policy"]
     scaler = checkpoint["observation_preprocessor"]
-    if tuple(policy["net_container.0.weight"].shape) != (256, observation_dim):
+    if tuple(policy["net_container.0.weight"].shape)[1] != observation_dim:
         raise ValueError(
             "navigation observation_space does not match checkpoint first layer: "
             f"{observation_dim} vs {tuple(policy['net_container.0.weight'].shape)}"
         )
-    if tuple(policy["policy_layer.weight"].shape) != (action_dim, 64):
+    if tuple(policy["policy_layer.weight"].shape)[0] != action_dim:
         raise ValueError(
             "navigation action_space does not match checkpoint policy layer: "
             f"{action_dim} vs {tuple(policy['policy_layer.weight'].shape)}"
@@ -221,6 +226,33 @@ def make_metadata(
     current_count = checkpoint["observation_preprocessor"].get("current_count")
     current_count_value = float(current_count.item()) if current_count is not None else None
     ray_count = settings["ray_count"]
+    layout = [
+        f"ray_distances_normalized[{ray_count}]",
+        "root_linear_velocity_body[3]",
+        "root_angular_velocity_body[3]",
+        "projected_gravity_body[3]",
+        "goal_direction_body[3]",
+        "goal_distance_normalized[1]",
+        "previous_actions[3]",
+        "height_normalized[1]",
+    ]
+    sensors_meta = None
+    if settings.get("observation_mode") == "sensors":
+        s = settings["sensors"]
+        depth = int(s.get("depth_width", 16)) * int(s.get("depth_height", 12))
+        layout = [
+            f"lidar_level_normalized[{ray_count}] (3 rings -15/0/+15 deg x {ray_count // 3} azimuths, ring-major, / {settings['lidar_max_range_m']} m)",
+            f"depth_z_normalized[{depth}] ({s.get('depth_width', 16)}x{s.get('depth_height', 12)} row-major from top-left, / {s.get('depth_max_range_m', 8.0)} m, 0 = no return)",
+            f"rangefinder_down_normalized[1] (/ {s.get('range_max_m', 8.0)} m)",
+            f"optical_flow_body[3] (vx, vy / {s.get('flow_scale_mps', 3.0)} m/s, quality 0/1)",
+            "gyro_body[3] (rad/s)",
+            "gravity_direction_body[3] (unit, from accelerometer)",
+            "vertical_velocity_baro[1] (m/s)",
+            "goal_direction_body[3]",
+            f"goal_distance_normalized[1] (/ {settings['goal_distance_normalizer_m']} m)",
+            "previous_actions[3]",
+        ]
+        sensors_meta = dict(s)
     return {
         "policy": {
             "format": "onnx",
@@ -232,16 +264,9 @@ def make_metadata(
         },
         "observation": {
             "dimension": settings["observation_dim"],
-            "layout": [
-                f"ray_distances_normalized[{ray_count}]",
-                "root_linear_velocity_body[3]",
-                "root_angular_velocity_body[3]",
-                "projected_gravity_body[3]",
-                "goal_direction_body[3]",
-                "goal_distance_normalized[1]",
-                "previous_actions[3]",
-                "height_normalized[1]",
-            ],
+            "mode": settings.get("observation_mode", "legacy"),
+            "layout": layout,
+            "sensor_models": sensors_meta,
             "normalization": {
                 "type": "skrl_running_standard_scaler",
                 "epsilon": SCALER_EPSILON,

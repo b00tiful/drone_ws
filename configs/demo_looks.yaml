@@ -60,3 +60,68 @@ looks:
       /rtx/pathtracing/maxBounces: 4
       /rtx/pathtracing/optixDenoiser/enabled: true
     path_tracing_subframes: 8
+
+  # Cinematic warehouse upgrade deliverable (scripts/render_cwu.py): NVIDIA full_warehouse at night,
+  # only the ceiling practicals on (reference: the human's hospital_1_x8.mp4), floor reflections,
+  # depth of field, minimal text (title card only), FPV inset, lidar cloud, goal ring, trail, mini-map.
+  night:
+    title: "AeroStrike Quad-250"
+    subtitle: "Autonomous RL navigation in a warehouse"
+    title_seconds: 3.0
+    fps: 30
+    focal_length_mm: 35.0
+    f_stop: 2.0                 # depth of field; focus follows the drone
+    led_intensity: 60.0
+    prop_visual_rad_s: 40.0
+    ambient_intensity: 0.0      # dome light off: darkness between the practicals
+    practicals:
+      intensity_scale: 0.35     # x the NVIDIA RectLight intensity (400000)
+      color_temperature_k: 4300.0
+      warm_color_temperature_k: 3000.0
+      warm_fraction: 0.2
+      off_fraction: 0.25        # a few fixtures off for contrast
+      seed: 3
+    accent_lights:              # warm spill at the far wall and between rack rows (SphereLight)
+      - {position: [-2.5, 30.0, 2.2], radius: 0.4, intensity: 60000.0, color_temperature_k: 2800.0}
+      - {position: [-18.0, 30.0, 2.2], radius: 0.4, intensity: 50000.0, color_temperature_k: 2800.0}
+    goal_rgb: [0.25, 1.0, 0.6]
+    trail_rgb: [0.25, 0.6, 1.0]
+    lidar_rgb: [0.0, 0.85, 1.0]
+    lidar_channels: 16
+    lidar_azimuths: 120
+    lidar_history: 3
+    fpv:
+      width_fraction: 0.25
+      frame_rgb: [200, 205, 210]
+    minimap:
+      height_fraction: 0.36
+      panel_rgba: [10, 12, 16, 190]
+      obstacle_rgb: [235, 150, 50]
+      path_rgb: [70, 170, 255]
+      goal_rgb: [90, 255, 160]
+    chase: {distance_m: 2.4, height_m: 0.75, lead_m: 3.0, stiffness: 0.08}
+    goal_camera: {behind_goal_m: 3.6, height_m: 0.35, switch_distance_m: 11.0}
+    hover_orbit: {radius_m: 1.7, height_m: 0.35, arc_deg: 140.0, seconds: 4.5}
+    rtx:
+      /rtx/post/tonemap/op: 6                    # ACES
+      /rtx/post/histogram/enabled: false
+      /rtx/post/tonemap/filmIso: 400.0
+      /rtx/post/tonemap/cameraShutter: 30.0
+      /rtx/post/tonemap/fNumber: 2.0
+      /rtx/post/motionblur/enabled: true
+      /rtx/post/motionblur/maxBlurDiameterFraction: 0.01
+      /rtx/post/lensFlares/enabled: false
+      /rtx/ambientOcclusion/enabled: true
+      /rtx/indirectDiffuse/enabled: true
+      /rtx/reflections/enabled: true
+      /rtx/post/dof/overrideEnabled: true
+      /rtx/post/dof/enabled: true
+      /rtx/post/dof/fNumber: 2.0
+      /rtx/post/dof/focalLength: 35.0
+    path_tracing:
+      /rtx/rendermode: "PathTracing"
+      /rtx/pathtracing/spp: 16
+      /rtx/pathtracing/totalSpp: 64
+      /rtx/pathtracing/maxBounces: 4
+      /rtx/pathtracing/optixDenoiser/enabled: true
+    path_tracing_subframes: 4

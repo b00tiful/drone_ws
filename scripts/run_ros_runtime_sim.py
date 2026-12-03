@@ -24,7 +24,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--profile",
-        choices=("v1", "v2", "quad250"),
+        choices=("v1", "v2", "quad250", "cwu"),
         default="v1",
         help="Runtime profile: v1 (Crazyflie demo), v2 (Demo V2), quad250 (submission robot, physics control).",
     )
@@ -83,7 +83,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--scene_variant",
-        choices=("warehouse", "hallway", "long_warehouse"),
+        choices=("warehouse", "hallway", "long_warehouse", "racks", "nvidia"),
         default="warehouse",
         help="Procedural scene variant to run without changing the policy observation/action contract.",
     )
@@ -164,6 +164,7 @@ from nav_msgs.msg import Odometry
 from pxr import Sdf
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import Image, Imu, Range
 from std_msgs.msg import Float32MultiArray
 
 from aerostrike_lab.assets.quad250 import apply_visual_materials
@@ -172,6 +173,7 @@ from aerostrike_lab.tasks.navigation.nav_env_cfg import (
     AeroStrikeNavigationEnvCfg,
     AeroStrikeNavigationV2EnvCfg,
     AeroStrikeQuad250NavigationEnvCfg,
+    AeroStrikeCwuNavigationEnvCfg,
 )
 
 
@@ -207,6 +209,16 @@ class IsaacRuntimeBridge(Node):
 
         self._odom_pub = self.create_publisher(Odometry, args.odom_topic, sensor_qos())
         self._rays_pub = self.create_publisher(Float32MultiArray, args.ray_distances_topic, sensor_qos())
+        self._sensor_pubs = {}
+        if args.profile == "cwu":  # onboard sensor topics consumed by observation_builder (sensors mode)
+            self._sensor_pubs = {
+                "lidar": self.create_publisher(Float32MultiArray, "/aerostrike/lidar", sensor_qos()),
+                "depth": self.create_publisher(Image, "/aerostrike/depth", sensor_qos()),
+                "range": self.create_publisher(Range, "/aerostrike/range_down", sensor_qos()),
+                "flow": self.create_publisher(Float32MultiArray, "/aerostrike/flow", sensor_qos()),
+                "imu": self.create_publisher(Imu, "/aerostrike/imu", sensor_qos()),
+                "baro": self.create_publisher(Float32MultiArray, "/aerostrike/baro_vz", sensor_qos()),
+            }
         self._terminal_metrics_pub = self.create_publisher(
             Float32MultiArray,
             args.terminal_metrics_topic,
@@ -277,6 +289,50 @@ class IsaacRuntimeBridge(Node):
         rays = Float32MultiArray()
         rays.data = [float(value) for value in ray_distances_m.tolist()]
         self._rays_pub.publish(rays)
+        if self._sensor_pubs:
+            self._publish_sensors(env, now)
+
+    def _publish_sensors(self, env: AeroStrikeNavigationEnv, stamp) -> None:
+        """Publish the CWU sensor models (same noisy readings the policy saw in training)."""
+        readings = {key: value[0].detach().cpu() for key, value in env.get_sensor_readings().items()}
+        settings = env._sensor_settings
+        lidar = Float32MultiArray()
+        lidar.data = [float(v) for v in readings["lidar"].tolist()]
+        self._sensor_pubs["lidar"].publish(lidar)
+        depth = Image()
+        depth.header.stamp = stamp
+        depth.header.frame_id = "depth_camera"
+        depth.height, depth.width = settings.depth_height, settings.depth_width
+        depth.encoding = "32FC1"
+        depth.is_bigendian = 0
+        depth.step = settings.depth_width * 4
+        depth.data = readings["depth"].numpy().astype("<f4").tobytes()
+        self._sensor_pubs["depth"].publish(depth)
+        range_msg = Range()
+        range_msg.header.stamp = stamp
+        range_msg.header.frame_id = "rangefinder"
+        range_msg.radiation_type = Range.INFRARED
+        range_msg.field_of_view = 0.05
+        range_msg.min_range = float(settings.range_min_m)
+        range_msg.max_range = float(settings.range_max_m)
+        range_msg.range = float(readings["range"][0])
+        self._sensor_pubs["range"].publish(range_msg)
+        flow = Float32MultiArray()
+        flow.data = [float(v) for v in readings["flow"].tolist()]
+        self._sensor_pubs["flow"].publish(flow)
+        imu = Imu()
+        imu.header.stamp = stamp
+        imu.header.frame_id = self._args.body_frame_id
+        gyro, gravity = readings["imu"][:3], readings["imu"][3:]
+        imu.angular_velocity.x, imu.angular_velocity.y, imu.angular_velocity.z = (float(v) for v in gyro)
+        # accelerometer specific force at rest is opposite to gravity
+        imu.linear_acceleration.x, imu.linear_acceleration.y, imu.linear_acceleration.z = (
+            float(-9.81 * v) for v in gravity)
+        imu.orientation_covariance[0] = -1.0  # no orientation estimate
+        self._sensor_pubs["imu"].publish(imu)
+        baro = Float32MultiArray()
+        baro.data = [float(readings["vz"][0])]
+        self._sensor_pubs["baro"].publish(baro)
 
     def publish_terminal_metrics(
         self,
@@ -479,6 +535,7 @@ def make_env(args: argparse.Namespace) -> AeroStrikeNavigationEnv:
         "v1": AeroStrikeNavigationEnvCfg,
         "v2": AeroStrikeNavigationV2EnvCfg,
         "quad250": AeroStrikeQuad250NavigationEnvCfg,
+        "cwu": AeroStrikeCwuNavigationEnvCfg,
     }
     cfg = profiles[args.profile]()
     cfg.scene.num_envs = 1
@@ -489,6 +546,15 @@ def make_env(args: argparse.Namespace) -> AeroStrikeNavigationEnv:
     cfg.warehouse_scene_variant = args.scene_variant
     cfg.warehouse_layout_seed = args.layout_seed
     cfg.warehouse_layout_seeds = (args.layout_seed,)
+    if args.profile == "cwu":
+        cfg.routes_per_layout = 1
+        cfg.start_yaw_noise_rad = 0.0
+        if args.scene_variant == "nvidia":
+            cfg.scene.env_spacing = 90.0
+        env = AeroStrikeNavigationEnv(cfg)
+        if args.scene_variant == "nvidia":  # --layout_seed selects the route
+            env._route_bank[0] = torch.roll(env._route_bank[0], -args.layout_seed, dims=0)
+        return env
     if args.profile == "quad250":
         # The goal publisher is configured from the layout's canonical route: never randomise it here.
         cfg.routes_per_layout = 1
@@ -533,7 +599,7 @@ def main() -> None:
         env.reset()
         env_started = True
         if args_cli.visible:
-            if args_cli.profile == "quad250":
+            if args_cli.profile in ("quad250", "cwu"):
                 apply_visual_materials(env.sim.stage, "/World/envs/env_0/Robot")
             camera = DemoCamera(args_cli)
             camera.update(env)

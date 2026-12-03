@@ -9,7 +9,9 @@ Starts the full AeroStrike ROS 2 policy runtime and Isaac bridge from one termin
 
 Options:
   --headless                 Run Isaac without the viewport.
-  --profile NAME             Runtime profile: v1, v2 or quad250 (submission robot). Default: v1.
+  --profile NAME             Runtime profile: v1, v2, quad250 (submission robot) or cwu (sensor-suite
+                             policy; --scene-variant racks with --layout-seed, or nvidia with
+                             --layout-seed = route index in configs/real_warehouse_routes.yaml). Default: v1.
   --look NAME                Scene look: dark (cinematic) or bright (high visibility). Default: dark.
   --stop-on-termination      Exit after the first terminal episode.
   --steps N                  Isaac env steps to run. Default: 4500 (~90s).
@@ -181,8 +183,18 @@ case "${profile}" in
             camera_target_height_m=0.10
         fi
         ;;
+    cwu)
+        if [[ "${scene_variant}" == "warehouse" ]]; then
+            scene_variant=racks
+        fi
+        if [[ "${camera_args_set}" == "false" ]]; then
+            camera_distance_m=1.10
+            camera_height_m=0.45
+            camera_target_height_m=0.10
+        fi
+        ;;
     *)
-        echo "Invalid profile: ${profile}. Expected v1, v2 or quad250." >&2
+        echo "Invalid profile: ${profile}. Expected v1, v2, quad250 or cwu." >&2
         exit 2
         ;;
 esac
@@ -283,6 +295,15 @@ if [[ "${profile}" == "quad250" ]]; then
     policy_config_file="${workspace_root}/aerostrike_pkg/config/policy_node_quad250.yaml"
     observation_config_file="${workspace_root}/aerostrike_pkg/config/observation_builder_quad250.yaml"
 fi
+if [[ "${profile}" == "cwu" ]]; then
+    policy_config_file="${workspace_root}/aerostrike_pkg/config/policy_node_cwu.yaml"
+    observation_config_file="${workspace_root}/aerostrike_pkg/config/observation_builder_cwu.yaml"
+    command_config_file="${workspace_root}/aerostrike_pkg/config/command_adapter_cwu.yaml"
+    scene_config_file="${workspace_root}/configs/scene_variants_racks.yaml"
+    if [[ "${scene_variant}" == "nvidia" ]]; then
+        scene_config_file="${workspace_root}/configs/scene_nvidia_warehouse.yaml"
+    fi
+fi
 if [[ "${profile}" == "v2" ]]; then
     policy_config_file="${workspace_root}/aerostrike_pkg/config/policy_node_v2.yaml"
     observation_config_file="${workspace_root}/aerostrike_pkg/config/observation_builder_v2.yaml"
@@ -293,18 +314,27 @@ PYTHONPATH="${workspace_root}/aerostrike_lab:${PYTHONPATH:-}" python3 - "${layou
 import sys
 from pathlib import Path
 
+import yaml
+
 from aerostrike_lab.scenes.warehouse import load_warehouse_scene_settings, sample_warehouse_layout
 
 layout_seed = int(sys.argv[1])
 scene_variant = sys.argv[2]
 goal_config_path = Path(sys.argv[3])
 scene_config_path = Path(sys.argv[4])
-layout = sample_warehouse_layout(
-    settings=load_warehouse_scene_settings(scene_config_path),
-    seed=layout_seed,
-    scene_variant=scene_variant,
-)
-goal = layout.goal_position
+settings = load_warehouse_scene_settings(scene_config_path)
+if scene_variant == "racks":
+    from aerostrike_lab.scenes.racks import load_rack_settings, sample_rack_layout
+
+    goal = sample_rack_layout(settings, load_rack_settings(scene_config_path), seed=layout_seed,
+                              root_prim_path="/World/Warehouses/env_0/Warehouse").goal_position
+elif scene_variant == "nvidia":
+    nvidia = yaml.safe_load(scene_config_path.read_text())["nvidia"]
+    routes = yaml.safe_load((scene_config_path.parents[1] / nvidia["routes_config"]).read_text())["routes"]
+    xy = routes[layout_seed % len(routes)]["goal"]
+    goal = (float(xy[0]), float(xy[1]), settings.target_altitude_m)
+else:
+    goal = sample_warehouse_layout(settings=settings, seed=layout_seed, scene_variant=scene_variant).goal_position
 goal_config_path.write_text(
     "goal_publisher:\n"
     "  ros__parameters:\n"

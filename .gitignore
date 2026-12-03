@@ -32,3 +32,6 @@ implementation_plan.md
 .claude/
 CLAUDE.md
 assets/robots/
+
+# Cached NVIDIA environment assets (symlink to the SSD on this host)
+/assets/environments

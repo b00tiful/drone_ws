@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from pathlib import Path
 
 import gymnasium as gym
 import torch
@@ -268,6 +269,9 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         # env_0's obstacles and lack their own colliders.
         self._warehouse_layouts = []
         scene_settings = load_warehouse_scene_settings(self.cfg.warehouse_scene_config_path)
+        if self.cfg.warehouse_scene_variant == "nvidia":
+            self._setup_nvidia_warehouses(scene_settings)
+            return
         racks = self.cfg.warehouse_scene_variant == "racks"
         rack_settings = load_rack_settings(self.cfg.warehouse_scene_config_path) if racks else None
         env_origins = self.scene.env_origins.detach().cpu().tolist()
@@ -313,6 +317,49 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         light_cfg = sim_utils.DomeLightCfg(
             intensity=settings.light_intensity * settings.ambient_light_intensity_scale,
             color=settings.light_color,
+        )
+        light_cfg.func("/World/AmbientLight", light_cfg)
+
+    def _setup_nvidia_warehouses(self, scene_settings) -> None:
+        """Reference the real NVIDIA warehouse once per env; routes come from the routes YAML."""
+        import yaml
+        from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
+
+        from aerostrike_lab.scenes.warehouse import WarehouseLayout
+
+        with Path(self.cfg.warehouse_scene_config_path).open("r", encoding="utf-8") as stream:
+            nvidia = (yaml.safe_load(stream) or {}).get("nvidia", {})
+        usd = str(nvidia["usd"])
+        url = usd if "://" in usd or usd.startswith("/") else f"{ISAAC_NUCLEUS_DIR}/Environments/{usd}"
+        routes_path = Path(nvidia["routes_config"])
+        if not routes_path.is_absolute():
+            routes_path = Path(self.cfg.warehouse_scene_config_path).resolve().parents[1] / routes_path
+        with routes_path.open("r", encoding="utf-8") as stream:
+            routes = [((float(r["start"][0]), float(r["start"][1])), (float(r["goal"][0]), float(r["goal"][1])))
+                      for r in yaml.safe_load(stream)["routes"]]
+        stage = sim_utils.get_current_stage()
+        env_origins = self.scene.env_origins.detach().cpu().tolist()
+        self._warehouse_layouts = []
+        banks = []
+        for env_index in range(self.cfg.scene.num_envs):
+            root_prim_path = self._warehouse_root_for_env(env_index)
+            origin = tuple(float(v) for v in env_origins[env_index])
+            sim_utils.create_prim(root_prim_path.rsplit("/", 1)[0], "Xform", translation=origin)
+            stage.DefinePrim(root_prim_path, "Xform").GetReferences().AddReference(url)
+            bank = routes[env_index % len(routes):] + routes[: env_index % len(routes)]
+            banks.append(bank)
+            (sx, sy), (gx, gy) = bank[0]
+            self._warehouse_layouts.append(WarehouseLayout(
+                root_prim_path=root_prim_path, settings=scene_settings, seed=env_index, obstacles=(),
+                start_position=(sx, sy, scene_settings.target_altitude_m),
+                goal_position=(gx, gy, scene_settings.target_altitude_m),
+            ))
+        self._warehouse_layout = self._warehouse_layouts[0]
+        self._route_bank = torch.tensor(banks, dtype=torch.float)
+        self._route_count = torch.full((self.cfg.scene.num_envs,), len(routes), dtype=torch.long)
+        light_cfg = sim_utils.DomeLightCfg(
+            intensity=scene_settings.light_intensity * scene_settings.ambient_light_intensity_scale,
+            color=scene_settings.light_color,
         )
         light_cfg.func("/World/AmbientLight", light_cfg)
 
@@ -763,7 +810,7 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
             mesh_prim_paths=[
                 MultiMeshRayCasterCfg.RaycastTargetCfg(
                     prim_expr=self.cfg.warehouse_mesh_prim_expr,
-                    is_shared=False,
+                    is_shared=self.cfg.warehouse_scene_variant == "nvidia",
                     merge_prim_meshes=True,
                     track_mesh_transforms=False,
                 )
@@ -783,7 +830,7 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
             mesh_prim_paths=[
                 MultiMeshRayCasterCfg.RaycastTargetCfg(
                     prim_expr=self.cfg.warehouse_mesh_prim_expr,
-                    is_shared=False,
+                    is_shared=self.cfg.warehouse_scene_variant == "nvidia",
                     merge_prim_meshes=True,
                     track_mesh_transforms=False,
                 )

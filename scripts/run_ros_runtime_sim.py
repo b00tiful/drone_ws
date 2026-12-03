@@ -143,6 +143,11 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.visible:
         args.headless = False
+        # RTX needs a writable texture cache; the default may be a dangling link on this host
+        # (akasha/Problems/render-stall-dangling-texture-cache.md).
+        cache = WORKSPACE_ROOT / "outputs" / "ov_texturecache"
+        cache.mkdir(parents=True, exist_ok=True)
+        args.kit_args = f"{args.kit_args or ''} --/rtx-transient/resourcemanager/localTextureCachePath={cache}".strip()
     return args
 
 
@@ -161,6 +166,7 @@ from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Float32MultiArray
 
+from aerostrike_lab.assets.quad250 import apply_visual_materials
 from aerostrike_lab.tasks.navigation.nav_env import AeroStrikeNavigationEnv
 from aerostrike_lab.tasks.navigation.nav_env_cfg import (
     AeroStrikeNavigationEnvCfg,
@@ -483,6 +489,10 @@ def make_env(args: argparse.Namespace) -> AeroStrikeNavigationEnv:
     cfg.warehouse_scene_variant = args.scene_variant
     cfg.warehouse_layout_seed = args.layout_seed
     cfg.warehouse_layout_seeds = (args.layout_seed,)
+    if args.profile == "quad250":
+        # The goal publisher is configured from the layout's canonical route: never randomise it here.
+        cfg.routes_per_layout = 1
+        cfg.start_yaw_noise_rad = 0.0
     return AeroStrikeNavigationEnv(cfg)
 
 
@@ -523,6 +533,8 @@ def main() -> None:
         env.reset()
         env_started = True
         if args_cli.visible:
+            if args_cli.profile == "quad250":
+                apply_visual_materials(env.sim.stage, "/World/envs/env_0/Robot")
             camera = DemoCamera(args_cli)
             camera.update(env)
             light_flicker = DemoLightFlicker(env)

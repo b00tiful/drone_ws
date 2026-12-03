@@ -2,7 +2,7 @@
 
 AeroStrike is an autonomous indoor drone: a quadrotor **designed parametrically for Fusion 360**,
 **imported into Isaac Sim 5.1** through URDF, and flown through a procedurally generated
-industrial warehouse by a **reinforcement-learning policy (PPO, Isaac Lab)** that maps a 24-ray
+industrial warehouse by a **reinforcement-learning policy (PPO, Isaac Lab)** that maps a 27-ray
 range scan, its own velocity and the goal direction to velocity commands. Underneath the policy,
 a physics flight controller turns those commands into four rotor thrusts. The trained policy is
 exported to ONNX and also runs as a ROS 2 (C++) node graph against the simulator.
@@ -45,7 +45,7 @@ $ISAACLAB -p cad/build_robot.py                       # [--fusion-export <folder
 $ISAACLAB -p scripts/check_flight_controller.py      # offline controller step-response gates
 $ISAACLAB -p scripts/check_quad250_env.py --headless # import, mass, hover, forward flight
 
-# 2. Train and evaluate (training layouts 1-32, held-out layouts 201-216)
+# 2. Train and evaluate (training layouts 1-64 with random routes, held-out layouts 201-216)
 $ISAACLAB -p scripts/train.py --task AeroStrike-Quad250-Navigation-Direct-v0 --headless
 scripts/benchmark_quad250.sh logs/skrl/aerostrike_quad250/<run>/checkpoints/best_agent.pt
 

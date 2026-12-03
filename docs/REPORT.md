@@ -8,7 +8,7 @@ Course assignment:
 AeroStrike answers all three with one robot: the **AeroStrike Quad-250**, a 250 mm indoor
 inspection quadrotor designed parametrically for Fusion 360, imported into Isaac Sim 5.1 through
 URDF and flown by a physics flight controller. A **PPO policy** trained in Isaac Lab plans its
-path through procedurally generated warehouses from a 24-ray range scan, and the same network
+path through procedurally generated warehouses from a 27-ray range scan, and the same network
 runs as a ROS 2 node graph against the simulator.
 
 <!-- RESULTS_SUMMARY -->
@@ -65,7 +65,7 @@ quad250_design.py ──► Fusion 360 script ──► F3D / STEP / per-body ST
 - `aerostrike_lab/assets/quad250.py` spawns it with Isaac Lab's URDF importer (free base,
   velocity-driven prop joints for visual spin, contact reporting enabled).
 - `scripts/check_quad250_env.py` verifies in Isaac Sim that the simulated mass equals the CAD
-  mass (0.6786 kg), all links exist, the 24-ray sensor and 41-value observation match the
+  mass (0.6786 kg), all links exist, the 27-ray sensor and 44-value observation match the
   contract, hover holds altitude to < 1 mm and a 3 m/s command is reached (2.96 m/s).
 
 ### Flight controller (physics, not teleport)
@@ -95,7 +95,7 @@ Isaac Lab DirectRLEnv `AeroStrike-Quad250-Navigation-Direct-v0`, 15 s episodes, 
 
 | | |
 |---|---|
-| Observation (41) | 24 range readings (3 channels × 8 directions, ±150° azimuth, ±15° elevation, 10 m, attitude-compensated), body linear and angular velocity, gravity direction in the body frame, goal direction and distance, previous action, altitude |
+| Observation (44) | 27 range readings (3 channels × 9 directions incl. straight ahead, ±150° azimuth, ±15° elevation, 10 m, attitude-compensated), body linear and angular velocity, gravity direction in the body frame, goal direction and distance, previous action, altitude |
 | Action (3) | desired body velocity: ±5 m/s horizontal, ±1 m/s vertical → flight controller |
 | Success | within 0.75 m of the goal |
 | Crash | any range reading < 0.35 m **or** physical contact > 1 N (contact sensor) |
@@ -128,7 +128,7 @@ minibatches, KL-adaptive learning rate (3e-4), entropy 0.005, running observatio
   - *Bright / presentation*: evenly lit warehouse, orange flight trail, blue markers on every
     lidar hit, telemetry panel (speed, distance to goal, clearance, altitude, tilt).
 - **ROS 2 runtime** (`./scripts/run_demo.sh --profile quad250 --look bright`): the exported ONNX
-  policy runs in the C++ `policy_node`; `observation_builder` assembles the 41 values from
+  policy runs in the C++ `policy_node`; `observation_builder` assembles the 44 values from
   `/aerostrike/odom`, `/aerostrike/ray_distances` and `/aerostrike/goal`; `command_adapter`
   publishes `/aerostrike/body_velocity_cmd`; the Isaac bridge applies it through the same flight
   controller and `metrics_logger` records success, speed and clearance.
@@ -151,7 +151,7 @@ minibatches, KL-adaptive learning rate (3e-4), entropy 0.005, running observatio
   the URDF it produces is identical by construction.
 - Ground-truth pose; no sensor noise or wind. Domain randomisation (mass ±10 %, motor lag, ray
   noise, gusts) is the next step before any hardware transfer.
-- 24 rays are sparse (37.5° azimuth spacing); thin pillars can fall between rays at long range.
+- 27 rays are sparse (37.5° azimuth spacing); thin pillars can fall between rays at long range.
 
 ## 7. Reproduce
 

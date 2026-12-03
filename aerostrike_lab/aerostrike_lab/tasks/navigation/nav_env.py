@@ -12,6 +12,7 @@ from isaaclab.assets import Articulation
 from isaaclab.envs import DirectRLEnv
 from isaaclab.sensors import ContactSensor, ContactSensorCfg
 from isaaclab.sensors.ray_caster import MultiMeshRayCaster, MultiMeshRayCasterCfg
+from isaaclab.utils.math import quat_apply_yaw
 from isaaclab.utils.math import quat_apply, quat_from_euler_xyz, subtract_frame_transforms
 
 from aerostrike_lab.assets.quad250 import load_quad250_settings
@@ -28,6 +29,24 @@ from aerostrike_lab.scenes.warehouse import (
     spawn_warehouse_scene,
 )
 from aerostrike_lab.tasks.navigation.nav_env_cfg import AeroStrikeNavigationEnvCfg
+
+
+class LevelScanRayCaster(MultiMeshRayCaster):
+    """Multi-mesh ray caster whose ``"yaw"`` alignment is a level, heading-relative scan.
+
+    Isaac Lab's ``"yaw"`` alignment yaws only the ray *origins* and keeps the ray *directions* in
+    the world frame (it is meant for downward height scanners). A horizontal range scanner on a
+    tilting drone needs the directions yawed with the heading and roll/pitch removed, which is what
+    an IMU-stabilised lidar reports. ``"base"`` and ``"world"`` alignments are unchanged.
+    """
+
+    def _update_ray_infos(self, env_ids):
+        super()._update_ray_infos(env_ids)
+        if self.cfg.ray_alignment == "yaw":
+            quat_w = self._data.quat_w[env_ids]
+            self._ray_directions_w[env_ids] = quat_apply_yaw(
+                quat_w.repeat(1, self.num_rays), self.ray_directions[env_ids]
+            )
 
 
 class AeroStrikeNavigationEnv(DirectRLEnv):
@@ -200,7 +219,7 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         self._robot = Articulation(self.cfg.robot)
         self.scene.articulations["robot"] = self._robot
 
-        self._ray_caster = MultiMeshRayCaster(self._make_raycaster_cfg())
+        self._ray_caster = LevelScanRayCaster(self._make_raycaster_cfg())
         self.scene.sensors["ray_caster"] = self._ray_caster
         self._contact_sensor: ContactSensor | None = None
         if self.cfg.contact_force_threshold_n > 0.0:

@@ -1,0 +1,84 @@
+# Submission task: AeroStrike Quad-250 (Fusion 360 design) with a physics flight controller.
+# The policy keeps the V1 observation/action contract (41 obs, body velocity command), so the
+# ROS 2 runtime is unchanged; underneath, a velocity + geometric attitude controller drives four
+# rotor thrusts on the imported rigid-body model instead of setting the velocity directly.
+
+env:
+  task_id: "AeroStrike-Quad250-Navigation-Direct-v0"
+  episode_length_s: 15.0
+  action_space: 3
+  observation_space: 41
+  state_space: 0
+  debug_vis: false
+
+sim:
+  physics_dt_s: 0.005        # 200 Hz physics and flight controller
+  decimation: 4              # 50 Hz policy
+
+scene:
+  num_envs: 128
+  env_spacing_m: 25.0
+
+robot:
+  name: "quad250"
+  prim_path: "/World/envs/env_.*/Robot"
+  config_path: "configs/quad250.yaml"
+
+sensor:
+  config_path: "configs/quad250.yaml"
+
+warehouse:
+  root_prim_path: "/World/Warehouses/env_0/Warehouse"
+  mesh_prim_expr: "/World/Warehouses/env_.*/Warehouse"
+  scene_variant: "warehouse"
+  scene_config_path: "configs/scene_variants.yaml"
+  layout_seed: 1
+  # Training layouts. Held-out evaluation layouts are 201-216 (see scripts/benchmark_quad250.sh).
+  layout_seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+                 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
+
+action:
+  velocity_limit_mps: 5.0
+  vertical_velocity_limit_mps: 1.0
+
+reset:
+  start_height_m: 0.5
+  goal_height_m: 1.5
+  min_height_m: 0.1
+  max_height_m: 4.0
+  start_yaw_noise_rad: 0.35
+
+observation:
+  goal_distance_normalizer_m: 20.0
+
+control:
+  mode: "physics"            # rotor thrusts from configs/quad250.yaml controller
+  yaw_mode: "goal"           # flight controller keeps the nose (and range sensor) toward the goal
+  hover_thrust_scale: 1.0    # kinematic mode only
+
+termination:
+  goal_radius_m: 0.75
+  collision_distance_m: 0.35
+  proximity_distance_m: 1.5
+  contact_force_threshold_n: 1.0   # any physical contact above 1 N is a crash
+
+diagnostics:
+  clearance_margin_m: 1.0
+
+reward:
+  progress_weight: 8.0
+  forward_velocity_weight: 0.5
+  proximity_penalty_weight: 4.0      # run 2: was 2.0 (V1 value)
+  proximity_speed_scale: 0.0
+  clearance_margin_penalty_weight: 0.0
+  collision_penalty: 40.0            # run 2: was 10.0; inertia makes risky lines costlier
+  success_bonus: 20.0
+  goal_entry_distance_m: 0.75
+  goal_entry_progress_weight: 0.0
+  goal_entry_progress_ramp_steps: 0
+  instability_penalty_weight: 0.05
+  action_smoothness_penalty_weight: 0.02
+  vertical_velocity_penalty_weight: 1.0
+  alive_penalty: 0.01
+  target_speed_mps: 3.0
+  overspeed_penalty_weight: 0.0

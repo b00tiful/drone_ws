@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass
 from pathlib import Path
 from random import Random
@@ -1382,11 +1384,10 @@ def _scale_color(
 
 
 def _visual_root_for(root: str) -> str:
-    parts = [part for part in root.rstrip("/").split("/") if part]
-    if "envs" in parts:
-        env_index = parts.index("envs")
-        if env_index + 1 < len(parts):
-            return f"/World/Visuals/{parts[env_index + 1]}/Warehouse"
+    """Map a warehouse root (``.../env_<i>/Warehouse``) to its non-physics visual root."""
+    env_parts = [part for part in root.split("/") if re.fullmatch(r"env_\d+", part)]
+    if env_parts:
+        return f"/World/Visuals/{env_parts[-1]}/Warehouse"
     return "/World/Visuals/Warehouse"
 
 

@@ -46,6 +46,7 @@ class RaySensorSettings:
     vertical_fov_degrees: tuple[float, float] = DEFAULT_VERTICAL_FOV_DEG
     vertical_channels: int = DEFAULT_VERTICAL_CHANNELS
     debug_vis: bool = False
+    offset_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
     @property
     def horizontal_samples(self) -> int:
@@ -115,6 +116,12 @@ def _as_float_pair(value: Any, default: tuple[float, float]) -> tuple[float, flo
     return float(value[0]), float(value[1])
 
 
+def _as_float_triple(value: Any, default: tuple[float, float, float]) -> tuple[float, float, float]:
+    if not isinstance(value, list | tuple) or len(value) != 3:
+        return default
+    return float(value[0]), float(value[1]), float(value[2])
+
+
 def _as_str_tuple(value: Any, default: tuple[str, ...]) -> tuple[str, ...]:
     if not isinstance(value, list | tuple) or not value:
         return default
@@ -146,6 +153,7 @@ def load_ray_sensor_settings(config_path: Path | str = DEFAULT_CONFIG_PATH) -> R
         vertical_fov_degrees=_as_float_pair(sensor.get("vertical_fov_degrees"), DEFAULT_VERTICAL_FOV_DEG),
         vertical_channels=int(sensor.get("vertical_channels", DEFAULT_VERTICAL_CHANNELS)),
         debug_vis=bool(sensor.get("debug_vis", False)),
+        offset_m=_as_float_triple(sensor.get("offset_m"), (0.0, 0.0, 0.0)),
     )
 
 

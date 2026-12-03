@@ -13,6 +13,7 @@ from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sim import SimulationCfg
 from isaaclab.utils import configclass
 
+from aerostrike_lab.assets.quad250 import DEFAULT_QUAD250_CONFIG_PATH, load_quad250_settings, make_quad250_cfg
 from aerostrike_lab.assets.quadrotor import (
     RaySensorSettings,
     load_ray_sensor_settings,
@@ -29,6 +30,7 @@ WORKSPACE_ROOT = Path(__file__).resolve().parents[4]
 DEFAULT_CONFIG_PATH = WORKSPACE_ROOT / "configs" / "navigation.yaml"
 V2_CONFIG_PATH = WORKSPACE_ROOT / "configs" / "navigation_v2.yaml"
 V2_SAFE_CAPTURE_CONFIG_PATH = WORKSPACE_ROOT / "configs" / "navigation_v2_safe_capture.yaml"
+QUAD250_CONFIG_PATH = WORKSPACE_ROOT / "configs" / "navigation_quad250.yaml"
 DEFAULT_RAY_SENSOR_CONFIG_PATH = WORKSPACE_ROOT / "configs" / "quadrotor.yaml"
 DEFAULT_WAREHOUSE_SCENE_CONFIG_PATH = WORKSPACE_ROOT / "configs" / "scene_variants.yaml"
 
@@ -42,8 +44,8 @@ DEFAULT_ACTION_SPACE = 3
 DEFAULT_OBSERVATION_SPACE = 41
 DEFAULT_STATE_SPACE = 0
 DEFAULT_ROBOT_PRIM_PATH = "/World/envs/env_.*/Robot"
-DEFAULT_WAREHOUSE_ROOT_PRIM_PATH = "/World/envs/env_0/Warehouse"
-DEFAULT_WAREHOUSE_MESH_PRIM_EXPR = "/World/envs/env_.*/Warehouse"
+DEFAULT_WAREHOUSE_ROOT_PRIM_PATH = "/World/Warehouses/env_0/Warehouse"
+DEFAULT_WAREHOUSE_MESH_PRIM_EXPR = "/World/Warehouses/env_.*/Warehouse"
 DEFAULT_WAREHOUSE_SCENE_VARIANT = "warehouse"
 DEFAULT_LAYOUT_SEED = 7
 DEFAULT_LAYOUT_SEEDS = (7, 11, 19, 23)
@@ -76,6 +78,11 @@ DEFAULT_ALIVE_PENALTY = 0.01
 DEFAULT_TARGET_SPEED_MPS = 3.0
 DEFAULT_OVERSPEED_PENALTY_WEIGHT = 0.0
 DEFAULT_DEBUG_VIS = False
+DEFAULT_ROBOT_NAME = "crazyflie"
+DEFAULT_CONTROL_MODE = "kinematic"
+DEFAULT_YAW_MODE = "hold"
+DEFAULT_CONTACT_FORCE_THRESHOLD_N = 0.0
+DEFAULT_START_YAW_NOISE_RAD = 0.0
 
 
 @dataclass(frozen=True)
@@ -128,6 +135,12 @@ class NavigationSettings:
     overspeed_penalty_weight: float = DEFAULT_OVERSPEED_PENALTY_WEIGHT
     debug_vis: bool = DEFAULT_DEBUG_VIS
     ray_sensor_config_path: Path = DEFAULT_RAY_SENSOR_CONFIG_PATH
+    robot_name: str = DEFAULT_ROBOT_NAME
+    robot_config_path: Path = DEFAULT_QUAD250_CONFIG_PATH
+    control_mode: str = DEFAULT_CONTROL_MODE
+    yaw_mode: str = DEFAULT_YAW_MODE
+    contact_force_threshold_n: float = DEFAULT_CONTACT_FORCE_THRESHOLD_N
+    start_yaw_noise_rad: float = DEFAULT_START_YAW_NOISE_RAD
 
 
 def _as_section(data: dict[str, Any], key: str) -> dict[str, Any]:
@@ -172,6 +185,15 @@ def load_navigation_settings(config_path: Path | str = DEFAULT_CONFIG_PATH) -> N
     )
     if not warehouse_scene_config_path.is_absolute():
         warehouse_scene_config_path = WORKSPACE_ROOT / warehouse_scene_config_path
+    robot_config_path = Path(robot.get("config_path", DEFAULT_QUAD250_CONFIG_PATH))
+    if not robot_config_path.is_absolute():
+        robot_config_path = WORKSPACE_ROOT / robot_config_path
+    control_mode = str(control.get("mode", DEFAULT_CONTROL_MODE))
+    yaw_mode = str(control.get("yaw_mode", DEFAULT_YAW_MODE))
+    if control_mode not in ("kinematic", "physics"):
+        raise ValueError(f"control.mode must be 'kinematic' or 'physics', got {control_mode!r}")
+    if yaw_mode not in ("hold", "goal"):
+        raise ValueError(f"control.yaw_mode must be 'hold' or 'goal', got {yaw_mode!r}")
 
     return NavigationSettings(
         task_id=str(env.get("task_id", DEFAULT_TASK_ID)),
@@ -237,6 +259,14 @@ def load_navigation_settings(config_path: Path | str = DEFAULT_CONFIG_PATH) -> N
         ),
         debug_vis=bool(env.get("debug_vis", DEFAULT_DEBUG_VIS)),
         ray_sensor_config_path=ray_sensor_config_path,
+        robot_name=str(robot.get("name", DEFAULT_ROBOT_NAME)),
+        robot_config_path=robot_config_path,
+        control_mode=control_mode,
+        yaw_mode=yaw_mode,
+        contact_force_threshold_n=float(
+            termination.get("contact_force_threshold_n", DEFAULT_CONTACT_FORCE_THRESHOLD_N)
+        ),
+        start_yaw_noise_rad=float(reset.get("start_yaw_noise_rad", DEFAULT_START_YAW_NOISE_RAD)),
     )
 
 
@@ -319,6 +349,11 @@ class AeroStrikeNavigationEnvCfg(DirectRLEnvCfg):
     alive_penalty = _NAV_SETTINGS.alive_penalty
     target_speed_mps = _NAV_SETTINGS.target_speed_mps
     overspeed_penalty_weight = _NAV_SETTINGS.overspeed_penalty_weight
+    robot_config_path = _NAV_SETTINGS.robot_config_path
+    control_mode = _NAV_SETTINGS.control_mode
+    yaw_mode = _NAV_SETTINGS.yaw_mode
+    contact_force_threshold_n = _NAV_SETTINGS.contact_force_threshold_n
+    start_yaw_noise_rad = _NAV_SETTINGS.start_yaw_noise_rad
     ray_sensor_settings: RaySensorSettings = _RAY_SENSOR_SETTINGS
 
 
@@ -388,6 +423,11 @@ class AeroStrikeNavigationV2EnvCfg(DirectRLEnvCfg):
     alive_penalty = _V2_NAV_SETTINGS.alive_penalty
     target_speed_mps = _V2_NAV_SETTINGS.target_speed_mps
     overspeed_penalty_weight = _V2_NAV_SETTINGS.overspeed_penalty_weight
+    robot_config_path = _V2_NAV_SETTINGS.robot_config_path
+    control_mode = _V2_NAV_SETTINGS.control_mode
+    yaw_mode = _V2_NAV_SETTINGS.yaw_mode
+    contact_force_threshold_n = _V2_NAV_SETTINGS.contact_force_threshold_n
+    start_yaw_noise_rad = _V2_NAV_SETTINGS.start_yaw_noise_rad
     ray_sensor_settings: RaySensorSettings = _V2_RAY_SENSOR_SETTINGS
 
 
@@ -457,10 +497,64 @@ class AeroStrikeNavigationV2SafeCaptureEnvCfg(DirectRLEnvCfg):
     alive_penalty = _V2_SAFE_CAPTURE_NAV_SETTINGS.alive_penalty
     target_speed_mps = _V2_SAFE_CAPTURE_NAV_SETTINGS.target_speed_mps
     overspeed_penalty_weight = _V2_SAFE_CAPTURE_NAV_SETTINGS.overspeed_penalty_weight
+    robot_config_path = _V2_SAFE_CAPTURE_NAV_SETTINGS.robot_config_path
+    control_mode = _V2_SAFE_CAPTURE_NAV_SETTINGS.control_mode
+    yaw_mode = _V2_SAFE_CAPTURE_NAV_SETTINGS.yaw_mode
+    contact_force_threshold_n = _V2_SAFE_CAPTURE_NAV_SETTINGS.contact_force_threshold_n
+    start_yaw_noise_rad = _V2_SAFE_CAPTURE_NAV_SETTINGS.start_yaw_noise_rad
     ray_sensor_settings: RaySensorSettings = _V2_SAFE_CAPTURE_RAY_SENSOR_SETTINGS
 
 
+_QUAD250_NAV_SETTINGS = load_navigation_settings(QUAD250_CONFIG_PATH)
+AEROSTRIKE_NAVIGATION_QUAD250_SETTINGS = _QUAD250_NAV_SETTINGS
+
+# Every scalar setting copied verbatim from NavigationSettings onto the env cfg.
+_SCALAR_SETTING_FIELDS = (
+    "action_space", "observation_space", "state_space", "debug_vis",
+    "warehouse_root_prim_path", "warehouse_mesh_prim_expr", "warehouse_scene_variant",
+    "warehouse_scene_config_path", "action_velocity_limit_mps", "action_vertical_velocity_limit_mps",
+    "start_height_m", "goal_height_m", "min_height_m", "max_height_m", "goal_distance_normalizer_m",
+    "hover_thrust_scale", "goal_radius_m", "collision_distance_m", "proximity_distance_m",
+    "clearance_margin_m", "progress_weight", "forward_velocity_weight", "proximity_penalty_weight",
+    "proximity_speed_scale", "clearance_margin_penalty_weight", "collision_penalty", "success_bonus",
+    "goal_entry_distance_m", "goal_entry_progress_weight", "goal_entry_progress_ramp_steps",
+    "instability_penalty_weight", "action_smoothness_penalty_weight", "vertical_velocity_penalty_weight",
+    "alive_penalty", "target_speed_mps", "overspeed_penalty_weight", "robot_config_path", "control_mode",
+    "yaw_mode", "contact_force_threshold_n", "start_yaw_noise_rad",
+)
+
+
+@configclass
+class AeroStrikeQuad250NavigationEnvCfg(AeroStrikeNavigationEnvCfg):
+    """Submission task: the Fusion-designed Quad-250 with a physics flight controller.
+
+    Inherits the V1 structure and applies ``configs/navigation_quad250.yaml`` on top, so the
+    V1/V2 classes above stay byte-for-byte unchanged in behaviour.
+    """
+
+    def __post_init__(self) -> None:
+        settings = _QUAD250_NAV_SETTINGS
+        for field in _SCALAR_SETTING_FIELDS:
+            setattr(self, field, getattr(settings, field))
+        self.episode_length_s = settings.episode_length_s
+        self.decimation = settings.decimation
+        self.sim.dt = settings.physics_dt_s
+        self.sim.render_interval = settings.decimation
+        self.scene.num_envs = settings.num_envs
+        self.scene.env_spacing = settings.env_spacing_m
+        self.warehouse_layout_seed = settings.layout_seed
+        self.warehouse_layout_seeds = settings.layout_seeds
+        self.ray_sensor_settings = load_ray_sensor_settings(settings.ray_sensor_config_path)
+        self.robot = make_quad250_cfg(
+            prim_path=settings.robot_prim_path,
+            settings=load_quad250_settings(settings.robot_config_path),
+            start_height_m=settings.start_height_m,
+        )
+
+
 __all__ = [
+    "AEROSTRIKE_NAVIGATION_QUAD250_SETTINGS",
+    "AeroStrikeQuad250NavigationEnvCfg",
     "AEROSTRIKE_NAVIGATION_SETTINGS",
     "AEROSTRIKE_NAVIGATION_V2_SETTINGS",
     "AEROSTRIKE_NAVIGATION_V2_SAFE_CAPTURE_SETTINGS",

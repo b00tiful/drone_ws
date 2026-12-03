@@ -21,8 +21,8 @@ robot:
   prim_path: "/World/envs/env_.*/Robot"
 
 warehouse:
-  root_prim_path: "/World/envs/env_0/Warehouse"
-  mesh_prim_expr: "/World/envs/env_.*/Warehouse"
+  root_prim_path: "/World/Warehouses/env_0/Warehouse"
+  mesh_prim_expr: "/World/Warehouses/env_.*/Warehouse"
   scene_variant: "long_warehouse"
   scene_config_path: "configs/scene_variants_v2_safe_capture.yaml"
   layout_seed: 101

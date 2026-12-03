@@ -1,0 +1,86 @@
+{
+  "robot": "aerostrike_quad250",
+  "geometry_source": "parametric_stand_in",
+  "urdf": "urdf/aerostrike_quad250.urdf",
+  "total_mass_kg": 0.6786,
+  "body_mass_kg": 0.6606,
+  "body_com_m": [
+    -0.000181,
+    -0.0,
+    0.006094
+  ],
+  "body_inertia_kgm2": [
+    [
+      0.002272676,
+      -0.0,
+      -2.804e-05
+    ],
+    [
+      -0.0,
+      0.002434981,
+      0.0
+    ],
+    [
+      -2.804e-05,
+      0.0,
+      0.003851869
+    ]
+  ],
+  "wheelbase_m": 0.25,
+  "prop_diameter_m": 0.127,
+  "rotors": [
+    {
+      "link": "prop_fl",
+      "position_m": [
+        0.088388,
+        0.088388,
+        0.027
+      ],
+      "spin": -1
+    },
+    {
+      "link": "prop_fr",
+      "position_m": [
+        0.088388,
+        -0.088388,
+        0.027
+      ],
+      "spin": 1
+    },
+    {
+      "link": "prop_rr",
+      "position_m": [
+        -0.088388,
+        -0.088388,
+        0.027
+      ],
+      "spin": -1
+    },
+    {
+      "link": "prop_rl",
+      "position_m": [
+        -0.088388,
+        0.088388,
+        0.027
+      ],
+      "spin": 1
+    }
+  ],
+  "lidar_origin_m": [
+    0.0,
+    0.0,
+    0.05554
+  ],
+  "bounding_box_m": [
+    [
+      -0.1634,
+      -0.1634,
+      -0.0505
+    ],
+    [
+      0.1634,
+      0.1634,
+      0.0715
+    ]
+  ]
+}

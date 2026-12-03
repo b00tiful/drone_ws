@@ -1,0 +1,10 @@
+{
+  "autodeskProduct": "Fusion360",
+  "type": "script",
+  "author": "AeroStrike",
+  "description": {
+    "": "Builds the AeroStrike Quad-250 inspection drone from quad250_design.py and exports F3D, STEP and per-body STL for Isaac Sim."
+  },
+  "supportedOS": "windows|mac",
+  "editEnabled": true
+}

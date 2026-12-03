@@ -10,10 +10,17 @@ import torch
 import isaaclab.sim as sim_utils
 from isaaclab.assets import Articulation
 from isaaclab.envs import DirectRLEnv
+from isaaclab.sensors import ContactSensor, ContactSensorCfg
 from isaaclab.sensors.ray_caster import MultiMeshRayCaster, MultiMeshRayCasterCfg
-from isaaclab.utils.math import quat_apply, subtract_frame_transforms
+from isaaclab.utils.math import quat_apply, quat_from_euler_xyz, subtract_frame_transforms
 
+from aerostrike_lab.assets.quad250 import load_quad250_settings
 from aerostrike_lab.assets.quadrotor import make_lidar_pattern_cfg
+from aerostrike_lab.control.flight_controller import (
+    QuadrotorFlightController,
+    load_flight_controller_settings,
+    yaw_from_quat,
+)
 from aerostrike_lab.scenes.warehouse import (
     load_warehouse_scene_settings,
     sample_warehouse_layout,
@@ -152,37 +159,76 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
             device=self.device,
         )
 
-        self._prop_body_ids = self._robot.find_bodies("m.*_prop")[0]
-        self._robot_mass = self._robot.root_physx_view.get_masses()[0].sum()
         self._gravity_magnitude = torch.tensor(self.sim.cfg.gravity, device=self.device).norm()
-        self._hover_force_per_prop = (
-            self._robot_mass * self._gravity_magnitude * self.cfg.hover_thrust_scale / len(self._prop_body_ids)
+        self._desired_yaw = torch.zeros(self.num_envs, device=self.device)
+        self._flight_controller: QuadrotorFlightController | None = None
+        if self.cfg.control_mode == "physics":
+            self._setup_flight_controller()
+        else:
+            self._prop_body_ids = self._robot.find_bodies("m.*_prop")[0]
+            self._robot_mass = self._robot.root_physx_view.get_masses()[0].sum()
+            self._hover_force_per_prop = (
+                self._robot_mass * self._gravity_magnitude * self.cfg.hover_thrust_scale / len(self._prop_body_ids)
+            )
+
+    def _setup_flight_controller(self) -> None:
+        """Build the onboard flight controller from the simulated mass/inertia and the CAD rotor layout."""
+        robot = load_quad250_settings(self.cfg.robot_config_path)
+        body_ids = self._robot.find_bodies(robot.root_link)[0]
+        rotor_ids = self._robot.find_bodies(list(robot.rotor_links), preserve_order=True)[0]
+        self._wrench_body_ids = body_ids + rotor_ids
+        masses = self._robot.root_physx_view.get_masses().to(self.device)
+        inertias = self._robot.root_physx_view.get_inertias().to(self.device)
+        com = torch.tensor(robot.body_com_m, device=self.device)
+        rotor_positions = torch.tensor(robot.rotor_positions_m, device=self.device) - com
+        self._flight_controller = QuadrotorFlightController(
+            settings=load_flight_controller_settings(self.cfg.robot_config_path),
+            mass_kg=masses.sum(dim=1),
+            inertia_kgm2=inertias[:, body_ids[0]].reshape(self.num_envs, 3, 3),
+            rotor_positions_m=rotor_positions,
+            rotor_spin=torch.tensor(robot.rotor_spin, device=self.device),
+            gravity_mps2=float(self._gravity_magnitude),
+            physics_dt_s=self.physics_dt,
         )
+        self._wrench_forces = torch.zeros(self.num_envs, len(self._wrench_body_ids), 3, device=self.device)
+        self._wrench_torques = torch.zeros_like(self._wrench_forces)
 
     def _setup_scene(self) -> None:
-        self._warehouse_layouts = []
-        scene_settings = load_warehouse_scene_settings(self.cfg.warehouse_scene_config_path)
-        for env_index in range(self.cfg.scene.num_envs):
-            seed = self._layout_seed_for_env(env_index)
-            root_prim_path = self._warehouse_root_for_env(env_index)
-            layout = sample_warehouse_layout(
-                settings=scene_settings,
-                seed=seed,
-                root_prim_path=root_prim_path,
-                scene_variant=self.cfg.warehouse_scene_variant,
-            )
-            self._warehouse_layouts.append(spawn_warehouse_scene(layout))
-        self._warehouse_layout = self._warehouse_layouts[0]
-
         self._robot = Articulation(self.cfg.robot)
         self.scene.articulations["robot"] = self._robot
 
         self._ray_caster = MultiMeshRayCaster(self._make_raycaster_cfg())
         self.scene.sensors["ray_caster"] = self._ray_caster
+        self._contact_sensor: ContactSensor | None = None
+        if self.cfg.contact_force_threshold_n > 0.0:
+            self._contact_sensor = ContactSensor(
+                ContactSensorCfg(prim_path=f"{self.cfg.robot.prim_path.rstrip('/')}/.*", history_length=self.cfg.decimation)
+            )
+            self.scene.sensors["contact"] = self._contact_sensor
 
         self.scene.clone_environments(copy_from_source=False)
         if self.device == "cpu":
             self.scene.filter_collisions(global_prim_paths=[])
+
+        # Warehouses are spawned after cloning and outside /World/envs: clones inherit env_0 and
+        # PhysX replicates only env_0's subtree, so per-env layouts under env_i would be mixed with
+        # env_0's obstacles and lack their own colliders.
+        self._warehouse_layouts = []
+        scene_settings = load_warehouse_scene_settings(self.cfg.warehouse_scene_config_path)
+        env_origins = self.scene.env_origins.detach().cpu().tolist()
+        for env_index in range(self.cfg.scene.num_envs):
+            root_prim_path = self._warehouse_root_for_env(env_index)
+            origin = tuple(float(v) for v in env_origins[env_index])
+            sim_utils.create_prim(root_prim_path.rsplit("/", 1)[0], "Xform", translation=origin)
+            sim_utils.create_prim(f"/World/Visuals/env_{env_index}", "Xform", translation=origin)
+            layout = sample_warehouse_layout(
+                settings=scene_settings,
+                seed=self._layout_seed_for_env(env_index),
+                root_prim_path=root_prim_path,
+                scene_variant=self.cfg.warehouse_scene_variant,
+            )
+            self._warehouse_layouts.append(spawn_warehouse_scene(layout))
+        self._warehouse_layout = self._warehouse_layouts[0]
 
         settings = self._warehouse_layout.settings
         light_cfg = sim_utils.DomeLightCfg(
@@ -201,7 +247,7 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         root = self.cfg.warehouse_root_prim_path.rstrip("/")
         if "/env_0/" in root:
             return root.replace("/env_0/", f"/env_{env_index}/", 1)
-        return f"/World/envs/env_{env_index}/Warehouse"
+        return f"/World/Warehouses/env_{env_index}/Warehouse"
 
     def get_completed_episode_diagnostics(self, env_ids: torch.Tensor) -> dict[str, torch.Tensor]:
         """Return snapshots captured immediately before the selected environments reset."""
@@ -227,9 +273,40 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         self._desired_velocity_b[:, 2] = (
             self._actions[:, 2] * self.cfg.action_vertical_velocity_limit_mps
         )
-        self._desired_velocity_w = quat_apply(self._robot.data.root_quat_w, self._desired_velocity_b)
+        if self._flight_controller is None:
+            self._desired_velocity_w = quat_apply(self._robot.data.root_quat_w, self._desired_velocity_b)
+            return
+        # Physics mode: the command is expressed in the heading frame (yaw only), as a real
+        # velocity-mode flight controller interprets body-frame setpoints on a tilted airframe.
+        yaw = yaw_from_quat(self._robot.data.root_quat_w)
+        cos_yaw, sin_yaw = torch.cos(yaw), torch.sin(yaw)
+        vx, vy = self._desired_velocity_b[:, 0], self._desired_velocity_b[:, 1]
+        self._desired_velocity_w = torch.stack(
+            (cos_yaw * vx - sin_yaw * vy, sin_yaw * vx + cos_yaw * vy, self._desired_velocity_b[:, 2]), dim=1
+        )
+        if self.cfg.yaw_mode == "goal":
+            goal_delta = self._desired_pos_w[:, :2] - self._robot.data.root_pos_w[:, :2]
+            far = torch.linalg.norm(goal_delta, dim=1) > 1.0
+            goal_yaw = torch.atan2(goal_delta[:, 1], goal_delta[:, 0])
+            self._desired_yaw = torch.where(far, goal_yaw, self._desired_yaw)
 
     def _apply_action(self) -> None:
+        if self._flight_controller is not None:
+            data = self._robot.data
+            rotor_thrust, body_force_b, body_torque_b = self._flight_controller.compute(
+                self._desired_velocity_w, self._desired_yaw, data.root_quat_w, data.root_lin_vel_w, data.root_ang_vel_b
+            )
+            self._wrench_forces.zero_()
+            self._wrench_torques.zero_()
+            self._wrench_forces[:, 0] = body_force_b
+            self._wrench_torques[:, 0] = body_torque_b
+            self._wrench_forces[:, 1:, 2] = rotor_thrust
+            self._robot.permanent_wrench_composer.set_forces_and_torques(
+                forces=self._wrench_forces,
+                torques=self._wrench_torques,
+                body_ids=self._wrench_body_ids,
+            )
+            return
         self._root_velocity_command_w[:, :3] = self._desired_velocity_w
         self._root_velocity_command_w[:, 3:] = 0.0
         self._robot.write_root_velocity_to_sim(self._root_velocity_command_w)
@@ -304,7 +381,7 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         proximity_speed_multiplier = (
             1.0 + self.cfg.proximity_speed_scale * forward_velocity / self.cfg.target_speed_mps
         )
-        self._collision = self._min_ray_distance_m <= self.cfg.collision_distance_m
+        self._collision = self._detect_collision()
         self._reached_goal = goal_distance <= self.cfg.goal_radius_m
 
         root_speed = torch.linalg.norm(self._robot.data.root_lin_vel_w, dim=1)
@@ -384,13 +461,22 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         out_of_height_bounds = torch.logical_or(root_height < self.cfg.min_height_m, root_height > self.cfg.max_height_m)
         ray_distances_m = self._get_ray_distances_m()
         self._min_ray_distance_m = ray_distances_m.min(dim=1).values
-        self._collision = self._min_ray_distance_m <= self.cfg.collision_distance_m
+        self._collision = self._detect_collision()
         first_collision = torch.logical_and(self._collision, self._episode_collision_step < 0)
         self._episode_collision_step[first_collision] = self.episode_length_buf[first_collision]
         goal_distance = torch.linalg.norm(self._desired_pos_w - self._robot.data.root_pos_w, dim=1)
         self._goal_distance = goal_distance.detach()
         self._reached_goal = goal_distance <= self.cfg.goal_radius_m
         return torch.logical_or(torch.logical_or(out_of_height_bounds, self._collision), self._reached_goal), time_out
+
+    def _detect_collision(self) -> torch.Tensor:
+        """Collision = range sensor inside the safety radius, or (if enabled) any physical contact."""
+        collision = self._min_ray_distance_m <= self.cfg.collision_distance_m
+        if self._contact_sensor is not None:
+            forces = self._contact_sensor.data.net_forces_w_history
+            contact = torch.linalg.norm(forces, dim=-1).amax(dim=(1, 2)) > self.cfg.contact_force_threshold_n
+            collision = torch.logical_or(collision, contact)
+        return collision
 
     def _reset_idx(self, env_ids: Sequence[int] | None) -> None:
         if env_ids is None:
@@ -466,6 +552,16 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         goal_positions = torch.stack(goals)
         root_state[:, :3] = self.scene.env_origins[env_ids] + start_positions
         self._desired_pos_w[env_ids] = self.scene.env_origins[env_ids] + goal_positions
+        if getattr(self, "_flight_controller", None) is not None:
+            # Start hovering, nose toward the goal with optional heading noise.
+            goal_delta = goal_positions[:, :2] - start_positions[:, :2]
+            start_yaw = torch.atan2(goal_delta[:, 1], goal_delta[:, 0])
+            if self.cfg.start_yaw_noise_rad > 0.0:
+                start_yaw += (torch.rand_like(start_yaw) * 2.0 - 1.0) * self.cfg.start_yaw_noise_rad
+            zeros = torch.zeros_like(start_yaw)
+            root_state[:, 3:7] = quat_from_euler_xyz(zeros, zeros, start_yaw)
+            self._desired_yaw[env_ids] = start_yaw
+            self._flight_controller.reset(env_ids)
 
         joint_pos = self._robot.data.default_joint_pos[env_ids]
         joint_vel = torch.zeros_like(self._robot.data.default_joint_vel[env_ids])
@@ -498,6 +594,7 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         robot_body_prim = f"{self.cfg.robot.prim_path.rstrip('/')}/{sensor_settings.prim_suffix.lstrip('/')}"
         return MultiMeshRayCasterCfg(
             prim_path=robot_body_prim,
+            offset=MultiMeshRayCasterCfg.OffsetCfg(pos=sensor_settings.offset_m),
             ray_alignment="base",
             pattern_cfg=make_lidar_pattern_cfg(sensor_settings),
             debug_vis=sensor_settings.debug_vis or self.cfg.debug_vis,
@@ -526,7 +623,11 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
                 dtype=torch.float,
                 device=self.device,
             ) * sensor_settings.max_range_m
-        ray_origins_w = self._ray_caster.data.pos_w.unsqueeze(1)
+        ray_origins_w = self._ray_caster.data.pos_w
+        if any(v != 0.0 for v in sensor_settings.offset_m):
+            offset = torch.tensor(sensor_settings.offset_m, device=self.device).expand_as(ray_origins_w)
+            ray_origins_w = ray_origins_w + quat_apply(self._ray_caster.data.quat_w, offset)
+        ray_origins_w = ray_origins_w.unsqueeze(1)
         distances = torch.linalg.norm(ray_hits_w - ray_origins_w, dim=-1)
         distances = torch.nan_to_num(
             distances,

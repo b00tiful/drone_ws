@@ -22,16 +22,16 @@ warehouse:
   box_yaw_range_degrees: [0.0, 180.0]
   sampling_attempts: 100
   materials:
-    floor_color: [0.55, 0.56, 0.56]
+    floor_color: [0.62, 0.63, 0.64]
     wall_color: [0.86, 0.88, 0.90]
-    box_color: [0.80, 0.58, 0.30]
+    box_color: [0.78, 0.62, 0.42]
     pillar_color: [0.20, 0.42, 0.75]
     route_marking_color: [0.95, 0.72, 0.18]
     safety_stripe_color: [0.05, 0.06, 0.06]
     light_fixture_color: [0.86, 0.91, 0.84]
     side_clutter_color: [0.30, 0.25, 0.18]
     ceiling_beam_color: [0.18, 0.20, 0.21]
-    textures_enabled: true
+    textures_enabled: false    # clean flat-shaded presentation look
     texture_root: "assets/textures/polyhaven"
     floor_texture_id: "concrete_floor_worn_001"
     wall_texture_id: "concrete_floor_worn_001"

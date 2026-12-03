@@ -44,11 +44,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max_flight_s", type=float, default=20.0)
     parser.add_argument("--path_tracing", action="store_true", help="Path-traced frames (slow, best quality).")
     parser.add_argument("--subframes", type=int, default=None, help="Render passes per frame (default by mode).")
-    parser.add_argument("--still", type=Path, default=None, help="Write the first chase frame as PNG and stop.")
+    parser.add_argument("--still", type=Path, default=None, help="Write one frame as PNG and stop (see --still_shot).")
+    parser.add_argument("--still_shot", choices=("orbit", "chase"), default="chase",
+                        help="Shot for --still: mid-orbit portrait of the hovering drone, or first chase frame.")
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
     args.enable_cameras = True
     args.headless = True
+    # RTX texture streaming needs a writable cache; the default (~/.cache/ov/texturecache) may be a
+    # dangling link on this host, which stalls the first rendered frame indefinitely.
+    cache = WORKSPACE_ROOT / "outputs" / "ov_texturecache"
+    cache.mkdir(parents=True, exist_ok=True)
+    args.kit_args = f"{args.kit_args or ''} --/rtx-transient/resourcemanager/localTextureCachePath={cache}".strip()
     return args
 
 
@@ -64,15 +71,15 @@ from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 
 import isaaclab.sim as sim_utils  # noqa: E402
 from isaaclab.markers import VisualizationMarkers, VisualizationMarkersCfg  # noqa: E402
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade  # noqa: E402
+from pxr import UsdGeom  # noqa: E402
 
+from aerostrike_lab.assets.quad250 import apply_visual_materials  # noqa: E402
 from aerostrike_lab.control.flight_controller import yaw_from_quat  # noqa: E402
 from aerostrike_lab.tasks.navigation.nav_env import AeroStrikeNavigationEnv  # noqa: E402
 from aerostrike_lab.tasks.navigation.nav_env_cfg import AeroStrikeQuad250NavigationEnvCfg  # noqa: E402
 from export_policy import build_policy_module  # noqa: E402
 
 CAMERA_PRIM = "/OmniverseKit_Persp"
-LED_EMISSION = {"led_red": (1.0, 0.05, 0.03), "led_green": (0.05, 1.0, 0.2), "led_white": (1.0, 0.95, 0.85)}
 
 
 def resolve_checkpoint(text: str | None) -> Path:
@@ -97,33 +104,6 @@ def apply_render_settings(look: dict, path_tracing: bool) -> None:
     if path_tracing:
         for key, value in (look.get("path_tracing") or {}).items():
             settings.set(key, value)
-
-
-def make_emissive_material(stage: Usd.Stage, path: str, color: tuple[float, float, float], intensity: float):
-    material = UsdShade.Material.Define(stage, path)
-    shader = UsdShade.Shader.Define(stage, f"{path}/Shader")
-    shader.CreateIdAttr("UsdPreviewSurface")
-    shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*color))
-    shader.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*(c * intensity for c in color)))
-    shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.3)
-    material.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
-    return material
-
-
-def light_up_robot(stage: Usd.Stage, robot_root: str, intensity: float) -> int:
-    """Bind emissive materials to the navigation LEDs (URDF colours cannot carry emission)."""
-    bound = 0
-    materials = {key: make_emissive_material(stage, f"/World/Looks/{key}", color, intensity)
-                 for key, color in LED_EMISSION.items()}
-    for prim in Usd.PrimRange(stage.GetPrimAtPath(robot_root), Usd.TraverseInstanceProxies()):
-        name = prim.GetName()
-        for key, material in materials.items():
-            if key in name and prim.IsA(UsdGeom.Imageable) and not prim.IsInstanceProxy():
-                UsdShade.MaterialBindingAPI.Apply(prim).Bind(
-                    material, UsdShade.Tokens.strongerThanDescendants
-                )
-                bound += 1
-    return bound
 
 
 def set_focal_length(stage: Usd.Stage, focal_mm: float) -> None:
@@ -179,7 +159,7 @@ class Hud:
                 y = y0 + int(22 * s) + i * int(42 * s)
                 draw.text((x0 + int(24 * s), y), key, font=self.font_small, fill=self.accent + (255,))
                 draw.text((x0 + int(200 * s), y - int(3 * s)), value, font=self.font, fill=self.text + (255,))
-            footer = "AeroStrike Quad-250 (Fusion 360)  |  Isaac Sim 5.1 + Isaac Lab  |  PPO policy, 24-ray range sensor"
+            footer = "AeroStrike Quad-250 (Fusion 360)  |  Isaac Sim 5.1 + Isaac Lab  |  PPO policy, 27-ray range sensor"
             draw.text((int(60 * s), image.size[1] - int(44 * s)), footer, font=self.font_small, fill=self.text + (230,))
         return np.asarray(Image.alpha_composite(image, overlay).convert("RGB"))
 
@@ -216,9 +196,14 @@ def main() -> None:
     cfg.warehouse_layout_seeds = (args_cli.layout_seed,)
     cfg.warehouse_layout_seed = args_cli.layout_seed
     cfg.start_yaw_noise_rad = 0.0
+    cfg.routes_per_layout = 1  # film the layout's canonical route
     cfg.goal_radius_m = -1.0  # the renderer detects arrival itself so the episode can be filmed past it
     cfg.episode_length_s = 600.0
     cfg.viewer.resolution = (args_cli.width, args_cli.height)
+    # Non-instanced copy of the robot so the renderer can bind emissive LED materials
+    # (instance proxies cannot take new bindings). Separate cache dir: training assets stay untouched.
+    cfg.robot.spawn.make_instanceable = False
+    cfg.robot.spawn.usd_dir = str(WORKSPACE_ROOT / "assets" / "robots" / "aerostrike_quad250_render")
     goal_radius = 0.75
 
     apply_render_settings(look, args_cli.path_tracing)
@@ -234,8 +219,8 @@ def main() -> None:
     env = AeroStrikeNavigationEnv(cfg, render_mode="rgb_array")
     policy = build_policy_module(torch, checkpoint, cfg.observation_space, cfg.action_space).to(env.device)
     stage = env.sim.stage
-    leds = light_up_robot(stage, "/World/envs/env_0/Robot", look.get("led_intensity", 40.0))
-    print(f"[render] checkpoint {checkpoint_path}  seed {seed}  look {args_cli.look}  LED prims {leds}")
+    bound = apply_visual_materials(stage, "/World/envs/env_0/Robot", look.get("led_intensity", 40.0))
+    print(f"[render] checkpoint {checkpoint_path}  seed {seed}  look {args_cli.look}  coloured prims {bound}")
     set_focal_length(stage, look.get("focal_length_mm", 24.0))
     markers = make_markers(look)
     result = film_episode(env, policy, markers, hud, writer, look, seed, goal_radius, subframes)
@@ -262,7 +247,7 @@ def make_markers(look: dict) -> dict:
         trail_color = tuple(look.get("trail_rgb", (1.0, 0.55, 0.0)))
         markers["trail"] = VisualizationMarkers(VisualizationMarkersCfg(
             prim_path="/Visuals/AeroStrikeTrail",
-            markers={"dot": sim_utils.SphereCfg(radius=0.035, visual_material=sim_utils.PreviewSurfaceCfg(
+            markers={"dot": sim_utils.SphereCfg(radius=0.02, visual_material=sim_utils.PreviewSurfaceCfg(
                 diffuse_color=trail_color, emissive_color=tuple(c * 1.5 for c in trail_color)))},
         ))
     if look.get("show_rays", False):
@@ -326,9 +311,11 @@ def film_episode(env, policy, markers, hud, writer, look, seed, goal_radius, sub
     def update_overlays() -> None:
         if "trail" in markers:
             pos = robot.data.root_pos_w[0].clone()
-            if not trail or torch.linalg.norm(pos - trail[-1]) > 0.2:
+            if not trail or torch.linalg.norm(pos - trail[-1]) > 0.15:
                 trail.append(pos)
-            markers["trail"].visualize(torch.stack(trail[-300:]))
+            behind = [p for p in trail[-400:] if torch.linalg.norm(p - pos) > 0.6]  # keep the drone unobstructed
+            if behind:
+                markers["trail"].visualize(torch.stack(behind))
         if "rays" in markers:
             hits = env._ray_caster.data.ray_hits_w[0]
             dist = env._get_ray_distances_m()[0]
@@ -337,7 +324,9 @@ def film_episode(env, policy, markers, hud, writer, look, seed, goal_radius, sub
                 markers["rays"].visualize(visible)
 
     hover = torch.zeros(1, 3, device=device)
-    # Warm up the renderer (first frames are black while shaders compile and lights converge).
+    # Create the render product now (it is lazy), then warm up: the first frames of a new render
+    # product are black while shaders compile and lighting converges.
+    env.render(recompute=True)
     print("[render] warming up renderer", flush=True)
     for _ in range(look.get("warmup_frames", 60)):
         env.sim.render()
@@ -354,7 +343,8 @@ def film_episode(env, policy, markers, hud, writer, look, seed, goal_radius, sub
         rig.place(eye, mid, None)
         env.step(hover)
         spin(False)
-        capture("ESTABLISHING", min(1.0, u * 3.0))
+        if args_cli.still is None:
+            capture("ESTABLISHING", min(1.0, u * 3.0))
 
     # Shot 2: orbit around the hovering drone while the props spin up.
     rig.cut()
@@ -362,10 +352,15 @@ def film_episode(env, policy, markers, hud, writer, look, seed, goal_radius, sub
         u = k * step_dt / 2.4
         angle = math.atan2(float(heading[1]), float(heading[0])) + math.pi * (0.65 - 0.55 * u)
         pos = robot.data.root_pos_w[0]
-        eye = pos + torch.tensor([math.cos(angle) * 0.95, math.sin(angle) * 0.95, 0.22], device=device)
+        eye = pos + torch.tensor([math.cos(angle) * 0.9, math.sin(angle) * 0.9, 0.42], device=device)
         rig.place(eye, pos + torch.tensor([0.0, 0.0, 0.02], device=device), None)
         spin(True)
         env.step(hover)
+        if args_cli.still is not None and args_cli.still_shot == "orbit":
+            if k == int(1.6 / step_dt):  # props spinning, title faded
+                capture("HOVER", 0.0)
+                return "still written"
+            continue
         capture("SPOOL-UP / HOVER", max(0.0, 1.0 - u * 1.5))
 
     # Shot 3: autonomous flight with a chase camera.
@@ -376,6 +371,10 @@ def film_episode(env, policy, markers, hud, writer, look, seed, goal_radius, sub
         with torch.inference_mode():
             action = policy(obs["policy"])
         obs, _, terminated, truncated, _ = env.step(action)
+        if bool(terminated[0] | truncated[0]):  # env 0 already auto-reset: do not film the reset frame
+            diag = env.get_completed_episode_diagnostics(torch.tensor([0], device=device))
+            outcome = "crash" if bool(diag["collision"][0]) else "terminated (altitude/time)"
+            break
         spin(True)
         update_overlays()
         pos = robot.data.root_pos_w[0]
@@ -386,9 +385,6 @@ def film_episode(env, policy, markers, hud, writer, look, seed, goal_radius, sub
         capture("AUTONOMOUS FLIGHT", 0.0)
         if args_cli.still is not None:
             return "still written"
-        if bool(terminated[0] | truncated[0]):
-            outcome = "crash" if bool(env._collision[0]) else "terminated"
-            break
         if float(torch.linalg.norm(env._desired_pos_w[0] - pos)) <= goal_radius:
             outcome = "goal reached"
             break
@@ -410,9 +406,15 @@ def film_episode(env, policy, markers, hud, writer, look, seed, goal_radius, sub
 
 
 if __name__ == "__main__":
+    import os
+    import traceback
+
+    status = 0
     try:
         main()
-    finally:
-        import os
-
-        os._exit(0)  # SimulationApp.close() can hang after offscreen rendering
+    except BaseException:  # noqa: BLE001 - report, then hard-exit below
+        traceback.print_exc()
+        status = 1
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(status)  # SimulationApp.close() can hang after offscreen rendering

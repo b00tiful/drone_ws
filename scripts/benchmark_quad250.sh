@@ -17,7 +17,7 @@ run() {
     "${isaaclab_sh}" -p "${workspace_root}/scripts/benchmark.py" --headless \
         --task AeroStrike-Quad250-Navigation-Direct-v0 \
         --checkpoint "${checkpoint}" --num_envs 32 --episodes 96 --max_steps 20000 \
-        --layout_seeds "$@" "${extra[@]}" 2>&1 | tee "${log_dir}/quad250_${name}_${stamp}.log" \
+        env.routes_per_layout=1 "${extra[@]}" --layout_seeds "$@" 2>&1 | tee "${log_dir}/quad250_${name}_${stamp}.log" \
         | grep -E "^\[INFO\]: (Success|Collision|Timeout) rate|Mean (forward )?speed|Mean min ray|Layout seed [0-9]+:|Benchmark gate|ERROR" || true
 }
 

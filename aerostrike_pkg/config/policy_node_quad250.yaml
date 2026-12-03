@@ -4,6 +4,6 @@ policy_node:
     metadata_path: "/home/user/drone_ws/checkpoints/aerostrike_quad250_policy.yaml"
     observation_topic: "/aerostrike/policy_observation"
     action_topic: "/aerostrike/policy_action"
-    expected_observation_size: 41
+    expected_observation_size: 44
     expected_action_size: 3
     publish_zero_on_error: false

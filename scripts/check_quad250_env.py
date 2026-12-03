@@ -55,8 +55,9 @@ def main() -> int:
     mass = float(robot.root_physx_view.get_masses()[0].sum())
     check("mass", abs(mass - summary["total_mass_kg"]) < 0.01, f"{mass:.4f} kg vs CAD {summary['total_mass_kg']:.4f}")
     check("bodies", set(robot.body_names) >= {"body", "prop_fl", "prop_fr", "prop_rr", "prop_rl"}, str(robot.body_names))
-    check("observation", tuple(obs["policy"].shape) == (args_cli.num_envs, 41), str(tuple(obs["policy"].shape)))
-    check("rays", env._ray_caster.num_rays == 24, str(env._ray_caster.num_rays))
+    obs_dim, rays = cfg.observation_space, cfg.ray_sensor_settings.ray_count
+    check("observation", tuple(obs["policy"].shape) == (args_cli.num_envs, obs_dim), str(tuple(obs["policy"].shape)))
+    check("rays", env._ray_caster.num_rays == rays, f"{env._ray_caster.num_rays} (expected {rays})")
 
     start_z = robot.data.root_pos_w[:, 2].clone()
     zero = torch.zeros(args_cli.num_envs, 3, device=env.device)

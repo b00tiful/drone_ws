@@ -47,6 +47,7 @@ class RaySensorSettings:
     vertical_channels: int = DEFAULT_VERTICAL_CHANNELS
     debug_vis: bool = False
     offset_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    alignment: str = "base"  # "base": rays tilt with the airframe; "yaw": attitude-compensated (level) scan
 
     @property
     def horizontal_samples(self) -> int:
@@ -154,6 +155,7 @@ def load_ray_sensor_settings(config_path: Path | str = DEFAULT_CONFIG_PATH) -> R
         vertical_channels=int(sensor.get("vertical_channels", DEFAULT_VERTICAL_CHANNELS)),
         debug_vis=bool(sensor.get("debug_vis", False)),
         offset_m=_as_float_triple(sensor.get("offset_m"), (0.0, 0.0, 0.0)),
+        alignment=str(sensor.get("alignment", "base")),
     )
 
 

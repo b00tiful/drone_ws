@@ -83,6 +83,7 @@ DEFAULT_CONTROL_MODE = "kinematic"
 DEFAULT_YAW_MODE = "hold"
 DEFAULT_CONTACT_FORCE_THRESHOLD_N = 0.0
 DEFAULT_START_YAW_NOISE_RAD = 0.0
+DEFAULT_ROUTES_PER_LAYOUT = 1
 
 
 @dataclass(frozen=True)
@@ -141,6 +142,7 @@ class NavigationSettings:
     yaw_mode: str = DEFAULT_YAW_MODE
     contact_force_threshold_n: float = DEFAULT_CONTACT_FORCE_THRESHOLD_N
     start_yaw_noise_rad: float = DEFAULT_START_YAW_NOISE_RAD
+    routes_per_layout: int = DEFAULT_ROUTES_PER_LAYOUT
 
 
 def _as_section(data: dict[str, Any], key: str) -> dict[str, Any]:
@@ -267,6 +269,7 @@ def load_navigation_settings(config_path: Path | str = DEFAULT_CONFIG_PATH) -> N
             termination.get("contact_force_threshold_n", DEFAULT_CONTACT_FORCE_THRESHOLD_N)
         ),
         start_yaw_noise_rad=float(reset.get("start_yaw_noise_rad", DEFAULT_START_YAW_NOISE_RAD)),
+        routes_per_layout=max(1, int(reset.get("routes_per_layout", DEFAULT_ROUTES_PER_LAYOUT))),
     )
 
 
@@ -354,6 +357,7 @@ class AeroStrikeNavigationEnvCfg(DirectRLEnvCfg):
     yaw_mode = _NAV_SETTINGS.yaw_mode
     contact_force_threshold_n = _NAV_SETTINGS.contact_force_threshold_n
     start_yaw_noise_rad = _NAV_SETTINGS.start_yaw_noise_rad
+    routes_per_layout = _NAV_SETTINGS.routes_per_layout
     ray_sensor_settings: RaySensorSettings = _RAY_SENSOR_SETTINGS
 
 
@@ -428,6 +432,7 @@ class AeroStrikeNavigationV2EnvCfg(DirectRLEnvCfg):
     yaw_mode = _V2_NAV_SETTINGS.yaw_mode
     contact_force_threshold_n = _V2_NAV_SETTINGS.contact_force_threshold_n
     start_yaw_noise_rad = _V2_NAV_SETTINGS.start_yaw_noise_rad
+    routes_per_layout = _V2_NAV_SETTINGS.routes_per_layout
     ray_sensor_settings: RaySensorSettings = _V2_RAY_SENSOR_SETTINGS
 
 
@@ -502,6 +507,7 @@ class AeroStrikeNavigationV2SafeCaptureEnvCfg(DirectRLEnvCfg):
     yaw_mode = _V2_SAFE_CAPTURE_NAV_SETTINGS.yaw_mode
     contact_force_threshold_n = _V2_SAFE_CAPTURE_NAV_SETTINGS.contact_force_threshold_n
     start_yaw_noise_rad = _V2_SAFE_CAPTURE_NAV_SETTINGS.start_yaw_noise_rad
+    routes_per_layout = _V2_SAFE_CAPTURE_NAV_SETTINGS.routes_per_layout
     ray_sensor_settings: RaySensorSettings = _V2_SAFE_CAPTURE_RAY_SENSOR_SETTINGS
 
 
@@ -520,7 +526,7 @@ _SCALAR_SETTING_FIELDS = (
     "goal_entry_distance_m", "goal_entry_progress_weight", "goal_entry_progress_ramp_steps",
     "instability_penalty_weight", "action_smoothness_penalty_weight", "vertical_velocity_penalty_weight",
     "alive_penalty", "target_speed_mps", "overspeed_penalty_weight", "robot_config_path", "control_mode",
-    "yaw_mode", "contact_force_threshold_n", "start_yaw_noise_rad",
+    "yaw_mode", "contact_force_threshold_n", "start_yaw_noise_rad", "routes_per_layout",
 )
 
 

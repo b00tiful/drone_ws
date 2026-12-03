@@ -23,6 +23,7 @@ from aerostrike_lab.control.flight_controller import (
 )
 from aerostrike_lab.scenes.warehouse import (
     load_warehouse_scene_settings,
+    sample_routes,
     sample_warehouse_layout,
     spawn_warehouse_scene,
 )
@@ -160,6 +161,8 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         )
 
         self._gravity_magnitude = torch.tensor(self.sim.cfg.gravity, device=self.device).norm()
+        self._route_bank = self._route_bank.to(self.device)
+        self._route_count = self._route_count.to(self.device)
         self._desired_yaw = torch.zeros(self.num_envs, device=self.device)
         self._flight_controller: QuadrotorFlightController | None = None
         if self.cfg.control_mode == "physics":
@@ -229,6 +232,15 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
             )
             self._warehouse_layouts.append(spawn_warehouse_scene(layout))
         self._warehouse_layout = self._warehouse_layouts[0]
+
+        # Route bank per env: entry 0 is the layout's own route (used when routes_per_layout == 1).
+        banks = [sample_routes(layout, self.cfg.routes_per_layout, layout.seed * 7919 + i)
+                 for i, layout in enumerate(self._warehouse_layouts)]
+        size = max(len(bank) for bank in banks)
+        self._route_bank = torch.tensor(
+            [[bank[k % len(bank)] for k in range(size)] for bank in banks], dtype=torch.float
+        )  # (num_envs, routes, 2 [start, goal], 2 [x, y]); moved to the device in __init__
+        self._route_count = torch.tensor([len(bank) for bank in banks], dtype=torch.long)
 
         settings = self._warehouse_layout.settings
         light_cfg = sim_utils.DomeLightCfg(
@@ -537,19 +549,15 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
             env_id_list = [int(env_id) for env_id in env_ids.detach().cpu().tolist()]
         else:
             env_id_list = [int(env_id) for env_id in env_ids]
-        starts = []
-        goals = []
-        for env_id in env_id_list:
-            layout = self._warehouse_layouts[env_id]
-            start = torch.tensor(layout.start_position, device=self.device, dtype=torch.float)
-            goal = torch.tensor(layout.goal_position, device=self.device, dtype=torch.float)
-            start[2] = self.cfg.start_height_m
-            goal[2] = self.cfg.goal_height_m
-            starts.append(start)
-            goals.append(goal)
-
-        start_positions = torch.stack(starts)
-        goal_positions = torch.stack(goals)
+        ids = torch.tensor(env_id_list, device=self.device, dtype=torch.long)
+        if self.cfg.routes_per_layout > 1:
+            route = (torch.rand(len(env_id_list), device=self.device) * self._route_count[ids]).long()
+        else:
+            route = torch.zeros(len(env_id_list), device=self.device, dtype=torch.long)
+        chosen = self._route_bank[ids, route]  # (n, 2, 2)
+        heights = torch.tensor((self.cfg.start_height_m, self.cfg.goal_height_m), device=self.device)
+        start_positions = torch.cat((chosen[:, 0], heights[0].expand(len(env_id_list), 1)), dim=1)
+        goal_positions = torch.cat((chosen[:, 1], heights[1].expand(len(env_id_list), 1)), dim=1)
         root_state[:, :3] = self.scene.env_origins[env_ids] + start_positions
         self._desired_pos_w[env_ids] = self.scene.env_origins[env_ids] + goal_positions
         if getattr(self, "_flight_controller", None) is not None:
@@ -595,7 +603,7 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         return MultiMeshRayCasterCfg(
             prim_path=robot_body_prim,
             offset=MultiMeshRayCasterCfg.OffsetCfg(pos=sensor_settings.offset_m),
-            ray_alignment="base",
+            ray_alignment=sensor_settings.alignment,
             pattern_cfg=make_lidar_pattern_cfg(sensor_settings),
             debug_vis=sensor_settings.debug_vis or self.cfg.debug_vis,
             max_distance=sensor_settings.max_range_m,

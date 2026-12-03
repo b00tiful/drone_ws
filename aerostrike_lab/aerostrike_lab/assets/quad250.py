@@ -113,4 +113,66 @@ def make_quad250_cfg(
     )
 
 
-__all__ = ["Quad250Settings", "load_quad250_settings", "make_quad250_cfg"]
+
+
+def apply_visual_materials(stage, robot_prim_path: str, emissive_scale: float = 40.0) -> int:
+    """Colour the imported robot from the design's material table (URDF colours are not imported).
+
+    Visual prims are named ``<link>_<material>`` by ``cad/build_robot.py``. The URDF importer
+    instances them from a prototype, so their instance roots are de-instanced first (intended for
+    single-robot visual runs: renders and the visible ROS demo, not training). Returns the number of
+    bound prims.
+    """
+    import sys
+
+    from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
+
+    design_dir = WORKSPACE_ROOT / "cad" / "fusion" / "AeroStrikeQuad250"
+    if str(design_dir) not in sys.path:
+        sys.path.insert(0, str(design_dir))
+    import quad250_design  # noqa: PLC0415 - pure-Python design module from cad/
+
+    materials = {}
+    for key, (rgba, roughness, metallic, emissive) in quad250_design.MATERIALS.items():
+        path = f"/World/Looks/AeroStrikeQuad250/{key}"
+        material = UsdShade.Material.Define(stage, path)
+        shader = UsdShade.Shader.Define(stage, f"{path}/Shader")
+        shader.CreateIdAttr("UsdPreviewSurface")
+        color = Gf.Vec3f(*rgba[:3])
+        shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(color)
+        shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(float(roughness))
+        shader.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(float(metallic))
+        if emissive:
+            shader.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(color * emissive_scale)
+        material.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
+        materials[key] = material
+
+    def material_for(name: str):
+        # Longest key first so "lidar_window" wins over a shorter overlapping key.
+        for key in sorted(materials, key=len, reverse=True):
+            if name.endswith(f"_{key}"):
+                return materials[key]
+        return None
+
+    root = stage.GetPrimAtPath(robot_prim_path)
+    instances = set()
+    for prim in Usd.PrimRange(root, Usd.TraverseInstanceProxies()):
+        if prim.IsInstanceProxy() and material_for(prim.GetName()) is not None:
+            ancestor = prim
+            while ancestor and not ancestor.IsInstance():
+                ancestor = ancestor.GetParent()
+            if ancestor:
+                instances.add(ancestor.GetPath())
+    for path in instances:
+        stage.GetPrimAtPath(path).SetInstanceable(False)
+
+    bound = 0
+    for prim in Usd.PrimRange(root):
+        material = material_for(prim.GetName())
+        if material is not None and prim.IsA(UsdGeom.Imageable):
+            UsdShade.MaterialBindingAPI.Apply(prim).Bind(material, UsdShade.Tokens.strongerThanDescendants)
+            bound += 1
+    return bound
+
+
+__all__ = ["Quad250Settings", "apply_visual_materials", "load_quad250_settings", "make_quad250_cfg"]

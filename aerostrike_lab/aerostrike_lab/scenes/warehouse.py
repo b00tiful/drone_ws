@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 
 from dataclasses import dataclass
@@ -1518,6 +1519,56 @@ def _sample_goal_position(
         if candidate is not None and _xy_distance(start, candidate) >= settings.min_start_goal_distance_m:
             return candidate
     raise ValueError("Failed to sample a start/goal pair with the configured minimum distance")
+
+
+def obstacle_clearance_m(layout: WarehouseLayout, x: float, y: float) -> float:
+    """Horizontal distance from (x, y) to the nearest obstacle surface or wall (layout frame)."""
+    half_x, half_y = layout.settings.arena_size_m[0] / 2.0, layout.settings.arena_size_m[1] / 2.0
+    clearance = min(half_x - abs(x), half_y - abs(y))
+    for obstacle in layout.obstacles:
+        dx, dy = x - obstacle.translation[0], y - obstacle.translation[1]
+        if obstacle.kind == "box" and obstacle.size is not None:
+            yaw = math.radians(obstacle.yaw_degrees)
+            local_x = math.cos(yaw) * dx + math.sin(yaw) * dy
+            local_y = -math.sin(yaw) * dx + math.cos(yaw) * dy
+            outside_x = max(abs(local_x) - obstacle.size[0] / 2.0, 0.0)
+            outside_y = max(abs(local_y) - obstacle.size[1] / 2.0, 0.0)
+            distance = math.hypot(outside_x, outside_y)
+        else:
+            distance = math.hypot(dx, dy) - (obstacle.radius or 0.0)
+        clearance = min(clearance, distance)
+    return clearance
+
+
+def sample_routes(layout: WarehouseLayout, count: int, seed: int) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """Sample extra collision-free start/goal pairs inside an existing layout.
+
+    Routes keep the generator's start/goal clearance from every obstacle surface and wall and the
+    minimum start-goal distance. The layout's own route is always the first entry, so evaluation
+    can use it while training draws from the whole bank.
+    """
+    settings = layout.settings
+    rng = Random(seed)
+    half_x = settings.arena_size_m[0] / 2.0 - settings.boundary_margin_m
+    half_y = settings.arena_size_m[1] / 2.0 - settings.boundary_margin_m
+
+    def free_point() -> tuple[float, float] | None:
+        for _ in range(settings.sampling_attempts):
+            x, y = rng.uniform(-half_x, half_x), rng.uniform(-half_y, half_y)
+            if obstacle_clearance_m(layout, x, y) >= settings.start_goal_clearance_m:
+                return x, y
+        return None
+
+    routes = [(tuple(layout.start_position[:2]), tuple(layout.goal_position[:2]))]
+    for _ in range(count * 20):
+        if len(routes) >= count:
+            break
+        start, goal = free_point(), free_point()
+        if start is None or goal is None:
+            continue
+        if math.dist(start, goal) >= settings.min_start_goal_distance_m:
+            routes.append((start, goal))
+    return routes
 
 
 def _xy_distance(first: tuple[float, float, float], second: tuple[float, float, float]) -> float:

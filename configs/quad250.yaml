@@ -14,8 +14,14 @@ robot:
 sensor:
   prim_suffix: "body"
   offset_m: [0.0, 0.0, 0.05554]  # optical centre of the top-mounted range sensor (robot_summary.json)
+  # Attitude-compensated scan: the rays follow the heading but stay level, as a real drone
+  # de-rotates its lidar point cloud with the IMU. With "base" the 30 deg pitch of an
+  # accelerating quad points the horizontal channel at the floor (phantom obstacles).
+  alignment: "yaw"
   mesh_prim_paths: ["/World/defaultGroundPlane"]
-  ray_count: 24
+  # 3 channels x 9 azimuths over +-150 deg = 37.5 deg spacing with a ray straight ahead (0 deg).
+  # 8 azimuths (the V1 pattern) leave a 43 deg blind wedge in front of the nose.
+  ray_count: 27
   min_range_m: 0.2
   max_range_m: 10.0
   horizontal_fov_degrees: [-150.0, 150.0]

@@ -281,6 +281,7 @@ case "${look}" in
 esac
 if [[ "${profile}" == "quad250" ]]; then
     policy_config_file="${workspace_root}/aerostrike_pkg/config/policy_node_quad250.yaml"
+    observation_config_file="${workspace_root}/aerostrike_pkg/config/observation_builder_quad250.yaml"
 fi
 if [[ "${profile}" == "v2" ]]; then
     policy_config_file="${workspace_root}/aerostrike_pkg/config/policy_node_v2.yaml"

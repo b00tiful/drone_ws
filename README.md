@@ -15,6 +15,11 @@ Submission report: [`docs/REPORT.md`](docs/REPORT.md).
 | 2. Import into Isaac Sim and simulate | `cad/build_robot.py` → URDF → Isaac URDF importer (`aerostrike_lab/assets/quad250.py`); physics flight controller (`aerostrike_lab/control/`) |
 | 3. RL task, trained model simulated in Isaac Sim | `AeroStrike-Quad250-Navigation-Direct-v0` (`aerostrike_lab/tasks/navigation/`), `scripts/train.py`, `scripts/benchmark_quad250.sh`, `scripts/render_demo.py`, ROS 2 runtime |
 
+**Result:** on 16 held-out warehouse layouts never seen in training the policy reaches the goal in
+71 % of flights (24 % collisions) at 2.7 m/s; through the C++ ROS 2 node graph it reached the goal
+on 3 of 4 held-out layouts. Videos: `outputs/videos/aerostrike_quad250_{dark,bright}.mp4`
+(rendered by `scripts/make_demo_videos.sh`; `outputs/` is git-ignored). Details in the report.
+
 ## Stack
 
 Isaac Sim 5.1 · Isaac Lab 2.3 (DirectRLEnv) · skrl 2.0 PPO · ROS 2 Humble (C++ nodes, ONNX Runtime) ·

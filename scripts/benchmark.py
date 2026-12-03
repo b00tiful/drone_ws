@@ -46,6 +46,13 @@ def parse_args() -> tuple[argparse.Namespace, list[str]]:
         choices=["torch", "jax"],
         help="skrl backend.",
     )
+    parser.add_argument(
+        "--layout_seeds",
+        type=int,
+        nargs="+",
+        default=None,
+        help="Evaluate several layouts at once; env i uses seed i mod len(list) (overrides --layout_seed).",
+    )
     parser.add_argument("--min_success_rate", type=float, default=None, help="Fail if success rate is below this.")
     parser.add_argument("--max_collision_rate", type=float, default=None, help="Fail if collision rate is above this.")
     parser.add_argument("--max_timeout_rate", type=float, default=None, help="Fail if timeout rate is above this.")
@@ -168,6 +175,9 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg, agent_cfg: dict) -> Non
     if args_cli.layout_seed is not None:
         env_cfg.warehouse_layout_seed = args_cli.layout_seed
         env_cfg.warehouse_layout_seeds = (args_cli.layout_seed,)
+    if args_cli.layout_seeds:
+        env_cfg.warehouse_layout_seed = args_cli.layout_seeds[0]
+        env_cfg.warehouse_layout_seeds = tuple(args_cli.layout_seeds)
     if args_cli.seed == -1:
         args_cli.seed = random.randint(0, 10000)
     agent_cfg["seed"] = args_cli.seed

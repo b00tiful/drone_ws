@@ -1,65 +1,62 @@
-# AeroStrike
+# AeroStrike — RL drone navigation in Isaac Sim
 
-AeroStrike is an RL-augmented autonomous drone navigation MVP built on Isaac Sim,
-Isaac Lab, ROS 2, and Python. The Week 1 target is a base system where a drone
-spawns in an industrial warehouse scene, moves through a velocity interface, and
-connects goal positions to direction vectors.
+AeroStrike is an autonomous indoor drone: a quadrotor **designed parametrically for Fusion 360**,
+**imported into Isaac Sim 5.1** through URDF, and flown through a procedurally generated
+industrial warehouse by a **reinforcement-learning policy (PPO, Isaac Lab)** that maps a 24-ray
+range scan, its own velocity and the goal direction to velocity commands. Underneath the policy,
+a physics flight controller turns those commands into four rotor thrusts. The trained policy is
+exported to ONNX and also runs as a ROS 2 (C++) node graph against the simulator.
 
-## Current Phase
+Submission report: [`docs/REPORT.md`](docs/REPORT.md).
 
-- Week 3: goal integration
-- Primary stack: Isaac Sim 5.1.0, Isaac Lab 1.x, ROS 2 Humble, Python 3.11
-- Navigation MVP target: obstacle avoidance plus goal navigation at 3-5 m/s+
+| Assignment step | Where |
+|---|---|
+| 1. Design a robot in Fusion 360 | [`cad/`](cad/README.md): Fusion API script + shared parametric design → F3D/STEP/STL |
+| 2. Import into Isaac Sim and simulate | `cad/build_robot.py` → URDF → Isaac URDF importer (`aerostrike_lab/assets/quad250.py`); physics flight controller (`aerostrike_lab/control/`) |
+| 3. RL task, trained model simulated in Isaac Sim | `AeroStrike-Quad250-Navigation-Direct-v0` (`aerostrike_lab/tasks/navigation/`), `scripts/train.py`, `scripts/benchmark_quad250.sh`, `scripts/render_demo.py`, ROS 2 runtime |
 
-## Workspace
+## Stack
+
+Isaac Sim 5.1 · Isaac Lab 2.3 (DirectRLEnv) · skrl 2.0 PPO · ROS 2 Humble (C++ nodes, ONNX Runtime) ·
+Python 3.11 · RTX 5060 Laptop GPU.
+
+## Layout
 
 ```text
 drone_ws/
-├── aerostrike_lab/       # Isaac Lab extension and RL environment
-├── aerostrike_pkg/       # ROS 2 integration package, added in Week 4
-├── configs/              # Training and scene configuration
-├── scripts/              # Training, evaluation, benchmark, export entrypoints
-├── logs/                 # TensorBoard and runtime logs
-├── checkpoints/          # Saved policy weights
-└── akasha/               # Obsidian project memory
+├── cad/                 # robot design: Fusion 360 script, parametric design, URDF builder, generated URDF
+├── aerostrike_lab/      # Isaac Lab extension: robot assets, flight controller, warehouse scene, RL task
+├── aerostrike_pkg/      # ROS 2 C++ package: observation_builder, policy_node, command_adapter, goal_publisher, metrics_logger
+├── configs/             # all tunables (task, robot/controller, PPO, scenes, render looks)
+├── scripts/             # train / benchmark / export / render / demo / checks
+├── docs/                # submission report and figures
+├── checkpoints/         # exported ONNX policies (git-ignored)
+└── akasha/              # project knowledge base (Obsidian-compatible, git-ignored)
 ```
 
-## Setup
-
-Source `setup_env.sh` from the workspace root after installing Isaac Sim,
-Isaac Lab, ROS 2 Humble, and Python dependencies:
+## Quick start
 
 ```bash
 source setup_env.sh
+ISAACLAB=~/IsaacLab/isaaclab.sh
+
+# 1. Robot: build the URDF (from the parametric design or a Fusion export) and check it in Isaac Sim
+$ISAACLAB -p cad/build_robot.py                       # [--fusion-export <folder written by Fusion>]
+$ISAACLAB -p scripts/check_flight_controller.py      # offline controller step-response gates
+$ISAACLAB -p scripts/check_quad250_env.py --headless # import, mass, hover, forward flight
+
+# 2. Train and evaluate (training layouts 1-32, held-out layouts 201-216)
+$ISAACLAB -p scripts/train.py --task AeroStrike-Quad250-Navigation-Direct-v0 --headless
+scripts/benchmark_quad250.sh logs/skrl/aerostrike_quad250/<run>/checkpoints/best_agent.pt
+
+# 3. Export for ROS 2 and fly the full ROS loop (viewport, dark or bright look)
+$ISAACLAB -p scripts/export_policy.py --checkpoint <best_agent.pt> \
+    --output checkpoints/aerostrike_quad250_policy.onnx \
+    --navigation-config configs/navigation_quad250.yaml --quadrotor-config configs/quad250.yaml
+./scripts/run_demo.sh --build --profile quad250 --layout-seed 201 --look bright
+
+# 4. Render the submission videos (offscreen, mp4)
+scripts/make_demo_videos.sh                           # outputs/videos/aerostrike_quad250_{dark,bright}.mp4
 ```
 
-Then install the Isaac Lab extension in editable mode:
-
-```bash
-python3 -m pip install -e aerostrike_lab
-```
-
-## Demo
-
-Run the full ROS 2 policy loop and visible Isaac Sim bridge from one terminal:
-
-```bash
-./scripts/run_demo.sh
-```
-
-For a short validation run that exits after one successful episode:
-
-```bash
-./scripts/run_demo.sh --headless --stop-on-termination
-```
-
-The script starts `policy_runtime.launch.xml`, runs the Isaac bridge, cleans up
-ROS on exit, and prints the final row from `logs/ros_metrics/latest.csv`.
-
-## Development Notes
-
-- Use Isaac Lab DirectRLEnv for the navigation task.
-- Observation space uses ray distances, velocity, and goal direction. Images are
-  intentionally out of scope for the MVP.
-- Action space is desired velocity `(vx, vy, vz)`.
-- Project progress and implementation decisions are tracked in `akasha/`.
+The earlier Crazyflie demos (`--profile v1`, `--profile v2`) remain available for comparison.

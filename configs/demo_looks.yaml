@@ -1,0 +1,62 @@
+# Render looks for scripts/render_demo.py. RTX keys are Omniverse carb settings (Isaac Sim 5.1).
+
+looks:
+  dark:
+    title: "AeroStrike Quad-250"
+    scene_config_path: "configs/scene_variants.yaml"     # cinematic V1 warehouse lighting
+    hud: "minimal"                                       # title card only
+    hud_text_rgb: [245, 245, 240]
+    hud_accent_rgb: [255, 170, 40]
+    hud_panel_rgba: [0, 0, 0, 120]
+    focal_length_mm: 22.0
+    led_intensity: 60.0
+    goal_rgb: [0.15, 1.0, 0.55]
+    prop_visual_rad_s: 40.0
+    show_trail: false
+    show_rays: false
+    chase: {distance_m: 1.05, height_m: 0.38, lead_m: 2.2, stiffness: 0.16}
+    rtx:
+      /rtx/post/motionblur/enabled: true
+      /rtx/post/motionblur/maxBlurDiameterFraction: 0.012
+      /rtx/post/lensFlares/enabled: true
+      /rtx/post/lensFlares/flareScale: 0.06
+      /rtx/ambientOcclusion/enabled: true
+      /rtx/indirectDiffuse/enabled: true
+      /rtx/reflections/enabled: true
+    path_tracing:
+      /rtx/rendermode: "PathTracing"
+      /rtx/pathtracing/spp: 8
+      /rtx/pathtracing/totalSpp: 64
+      /rtx/pathtracing/maxBounces: 4
+      /rtx/pathtracing/optixDenoiser/enabled: true
+    path_tracing_subframes: 8
+
+  bright:
+    title: "AeroStrike Quad-250"
+    scene_config_path: "configs/scene_variants_bright.yaml"
+    hud: "full"                                          # telemetry panel + footer
+    hud_text_rgb: [20, 24, 30]
+    hud_accent_rgb: [200, 90, 0]
+    hud_panel_rgba: [255, 255, 255, 200]
+    focal_length_mm: 20.0
+    led_intensity: 20.0
+    goal_rgb: [0.0, 0.75, 0.3]
+    prop_visual_rad_s: 40.0
+    show_trail: true
+    trail_rgb: [1.0, 0.45, 0.0]
+    show_rays: true
+    ray_rgb: [0.0, 0.55, 1.0]
+    chase: {distance_m: 1.5, height_m: 0.75, lead_m: 2.0, stiffness: 0.2}
+    rtx:
+      /rtx/post/motionblur/enabled: false
+      /rtx/post/lensFlares/enabled: false
+      /rtx/ambientOcclusion/enabled: true
+      /rtx/indirectDiffuse/enabled: true
+      /rtx/reflections/enabled: true
+    path_tracing:
+      /rtx/rendermode: "PathTracing"
+      /rtx/pathtracing/spp: 8
+      /rtx/pathtracing/totalSpp: 64
+      /rtx/pathtracing/maxBounces: 4
+      /rtx/pathtracing/optixDenoiser/enabled: true
+    path_tracing_subframes: 8

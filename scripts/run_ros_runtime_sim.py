@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import re
 import sys
 import time
 from pathlib import Path
@@ -23,9 +24,15 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--profile",
-        choices=("v1", "v2"),
+        choices=("v1", "v2", "quad250"),
         default="v1",
-        help="Runtime profile. v1 preserves the recorded demo path; v2 selects Demo V2 configs.",
+        help="Runtime profile: v1 (Crazyflie demo), v2 (Demo V2), quad250 (submission robot, physics control).",
+    )
+    parser.add_argument(
+        "--scene_config",
+        type=str,
+        default=None,
+        help="Override the warehouse scene YAML (e.g. configs/scene_variants_bright.yaml for the bright look).",
     )
     parser.add_argument("--steps", type=int, default=2500, help="Maximum Isaac env steps to run.")
     parser.add_argument(
@@ -158,6 +165,7 @@ from aerostrike_lab.tasks.navigation.nav_env import AeroStrikeNavigationEnv
 from aerostrike_lab.tasks.navigation.nav_env_cfg import (
     AeroStrikeNavigationEnvCfg,
     AeroStrikeNavigationV2EnvCfg,
+    AeroStrikeQuad250NavigationEnvCfg,
 )
 
 
@@ -449,12 +457,8 @@ class DemoLightFlicker:
 
     @staticmethod
     def _visual_root_for(root: str) -> str:
-        parts = [part for part in root.rstrip("/").split("/") if part]
-        if "envs" in parts:
-            env_index = parts.index("envs")
-            if env_index + 1 < len(parts):
-                return f"/World/Visuals/{parts[env_index + 1]}/Warehouse"
-        return "/World/Visuals/Warehouse"
+        env_parts = [part for part in root.split("/") if re.fullmatch(r"env_\d+", part)]
+        return f"/World/Visuals/{env_parts[-1]}/Warehouse" if env_parts else "/World/Visuals/Warehouse"
 
     @staticmethod
     def _fixture_y_positions(arena_y: float) -> tuple[float, ...]:
@@ -465,8 +469,16 @@ class DemoLightFlicker:
 
 def make_env(args: argparse.Namespace) -> AeroStrikeNavigationEnv:
     """Create the single-env warehouse simulation used by the ROS bridge."""
-    cfg = AeroStrikeNavigationV2EnvCfg() if args.profile == "v2" else AeroStrikeNavigationEnvCfg()
+    profiles = {
+        "v1": AeroStrikeNavigationEnvCfg,
+        "v2": AeroStrikeNavigationV2EnvCfg,
+        "quad250": AeroStrikeQuad250NavigationEnvCfg,
+    }
+    cfg = profiles[args.profile]()
     cfg.scene.num_envs = 1
+    if args.scene_config is not None:
+        scene_config = Path(args.scene_config)
+        cfg.warehouse_scene_config_path = scene_config if scene_config.is_absolute() else WORKSPACE_ROOT / scene_config
     cfg.sim.device = args.device if args.device is not None else cfg.sim.device
     cfg.warehouse_scene_variant = args.scene_variant
     cfg.warehouse_layout_seed = args.layout_seed

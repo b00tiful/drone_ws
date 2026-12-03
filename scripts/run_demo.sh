@@ -9,7 +9,8 @@ Starts the full AeroStrike ROS 2 policy runtime and Isaac bridge from one termin
 
 Options:
   --headless                 Run Isaac without the viewport.
-  --profile NAME             Runtime profile: v1 or v2. Default: v1.
+  --profile NAME             Runtime profile: v1, v2 or quad250 (submission robot). Default: v1.
+  --look NAME                Scene look: dark (cinematic) or bright (high visibility). Default: dark.
   --stop-on-termination      Exit after the first terminal episode.
   --steps N                  Isaac env steps to run. Default: 4500 (~90s).
   --layout-seed N            Warehouse layout seed. Default: 7.
@@ -36,11 +37,14 @@ Examples:
   ./scripts/run_demo.sh --stop-on-termination
   ./scripts/run_demo.sh --headless --steps 2500
   ./scripts/run_demo.sh --profile v2 --headless --stop-on-termination --steps 6000
+  ./scripts/run_demo.sh --profile quad250 --layout-seed 201 --look bright
 EOF
 }
 
 workspace_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 profile=v1
+look=dark
+camera_args_set=false
 steps=4500
 layout_seed=7
 scene_variant=warehouse
@@ -64,6 +68,10 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --profile)
             profile="$2"
+            shift 2
+            ;;
+        --look)
+            look="$2"
             shift 2
             ;;
         --headless)
@@ -92,14 +100,17 @@ while [[ $# -gt 0 ]]; do
             ;;
         --camera-distance)
             camera_distance_m="$2"
+            camera_args_set=true
             shift 2
             ;;
         --camera-height)
             camera_height_m="$2"
+            camera_args_set=true
             shift 2
             ;;
         --camera-target-height)
             camera_target_height_m="$2"
+            camera_args_set=true
             shift 2
             ;;
         --camera-smoothing)
@@ -162,8 +173,16 @@ case "${profile}" in
             layout_seed=101
         fi
         ;;
+    quad250)
+        # The 0.33 m Quad-250 needs a wider chase framing than the 92 mm Crazyflie.
+        if [[ "${camera_args_set}" == "false" ]]; then
+            camera_distance_m=1.10
+            camera_height_m=0.45
+            camera_target_height_m=0.10
+        fi
+        ;;
     *)
-        echo "Invalid profile: ${profile}. Expected v1 or v2." >&2
+        echo "Invalid profile: ${profile}. Expected v1, v2 or quad250." >&2
         exit 2
         ;;
 esac
@@ -255,6 +274,14 @@ policy_config_file="${workspace_root}/aerostrike_pkg/config/policy_node.yaml"
 observation_config_file="${workspace_root}/aerostrike_pkg/config/observation_builder.yaml"
 command_config_file="${workspace_root}/aerostrike_pkg/config/command_adapter.yaml"
 scene_config_file="${workspace_root}/configs/scene_variants.yaml"
+case "${look}" in
+    dark) ;;
+    bright) scene_config_file="${workspace_root}/configs/scene_variants_bright.yaml" ;;
+    *) echo "Invalid look: ${look}. Expected dark or bright." >&2; exit 2 ;;
+esac
+if [[ "${profile}" == "quad250" ]]; then
+    policy_config_file="${workspace_root}/aerostrike_pkg/config/policy_node_quad250.yaml"
+fi
 if [[ "${profile}" == "v2" ]]; then
     policy_config_file="${workspace_root}/aerostrike_pkg/config/policy_node_v2.yaml"
     observation_config_file="${workspace_root}/aerostrike_pkg/config/observation_builder_v2.yaml"
@@ -318,6 +345,7 @@ isaac_args=(
     --profile "${profile}"
     --layout_seed "${layout_seed}"
     --scene_variant "${scene_variant}"
+    --scene_config "${scene_config_file}"
     --camera_mode "${camera_mode}"
     --camera_distance_m "${camera_distance_m}"
     --camera_height_m "${camera_height_m}"

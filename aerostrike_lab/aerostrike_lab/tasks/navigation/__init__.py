@@ -6,6 +6,7 @@ import gymnasium as gym
 
 from . import agents
 from aerostrike_lab.tasks.navigation.nav_env_cfg import (
+    AEROSTRIKE_NAVIGATION_CWU_SETTINGS,
     AEROSTRIKE_NAVIGATION_QUAD250_SETTINGS,
     AEROSTRIKE_NAVIGATION_SETTINGS,
     AEROSTRIKE_NAVIGATION_V2_SAFE_CAPTURE_SETTINGS,
@@ -17,6 +18,7 @@ TASK_ID = AEROSTRIKE_NAVIGATION_SETTINGS.task_id
 V2_TASK_ID = AEROSTRIKE_NAVIGATION_V2_SETTINGS.task_id
 V2_SAFE_CAPTURE_TASK_ID = AEROSTRIKE_NAVIGATION_V2_SAFE_CAPTURE_SETTINGS.task_id
 QUAD250_TASK_ID = AEROSTRIKE_NAVIGATION_QUAD250_SETTINGS.task_id
+CWU_TASK_ID = AEROSTRIKE_NAVIGATION_CWU_SETTINGS.task_id
 
 
 gym.register(
@@ -61,4 +63,14 @@ gym.register(
     },
 )
 
-__all__ = ["TASK_ID", "V2_TASK_ID", "V2_SAFE_CAPTURE_TASK_ID", "QUAD250_TASK_ID"]
+gym.register(
+    id=CWU_TASK_ID,
+    entry_point="aerostrike_lab.tasks.navigation.nav_env:AeroStrikeNavigationEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": "aerostrike_lab.tasks.navigation.nav_env_cfg:AeroStrikeCwuNavigationEnvCfg",
+        "skrl_cfg_entry_point": f"{agents.__name__}:skrl_ppo_cwu_cfg.yaml",
+    },
+)
+
+__all__ = ["TASK_ID", "V2_TASK_ID", "V2_SAFE_CAPTURE_TASK_ID", "QUAD250_TASK_ID", "CWU_TASK_ID"]

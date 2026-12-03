@@ -31,6 +31,7 @@ DEFAULT_CONFIG_PATH = WORKSPACE_ROOT / "configs" / "navigation.yaml"
 V2_CONFIG_PATH = WORKSPACE_ROOT / "configs" / "navigation_v2.yaml"
 V2_SAFE_CAPTURE_CONFIG_PATH = WORKSPACE_ROOT / "configs" / "navigation_v2_safe_capture.yaml"
 QUAD250_CONFIG_PATH = WORKSPACE_ROOT / "configs" / "navigation_quad250.yaml"
+CWU_CONFIG_PATH = WORKSPACE_ROOT / "configs" / "navigation_cwu.yaml"
 DEFAULT_RAY_SENSOR_CONFIG_PATH = WORKSPACE_ROOT / "configs" / "quadrotor.yaml"
 DEFAULT_WAREHOUSE_SCENE_CONFIG_PATH = WORKSPACE_ROOT / "configs" / "scene_variants.yaml"
 
@@ -84,6 +85,14 @@ DEFAULT_YAW_MODE = "hold"
 DEFAULT_CONTACT_FORCE_THRESHOLD_N = 0.0
 DEFAULT_START_YAW_NOISE_RAD = 0.0
 DEFAULT_ROUTES_PER_LAYOUT = 1
+DEFAULT_OBSERVATION_MODE = "legacy"
+DEFAULT_SUCCESS_MODE = "reach"
+DEFAULT_HOLD_SPEED_MPS = 0.3
+DEFAULT_HOLD_TIME_S = 1.0
+DEFAULT_HOLD_BONUS_WEIGHT = 0.0
+DEFAULT_APPROACH_BRAKE_ACCEL_MPS2 = 1.5
+DEFAULT_APPROACH_SPEED_PENALTY_WEIGHT = 0.0
+DEFAULT_APPROACH_ZONE_M = 0.0
 
 
 @dataclass(frozen=True)
@@ -143,6 +152,14 @@ class NavigationSettings:
     contact_force_threshold_n: float = DEFAULT_CONTACT_FORCE_THRESHOLD_N
     start_yaw_noise_rad: float = DEFAULT_START_YAW_NOISE_RAD
     routes_per_layout: int = DEFAULT_ROUTES_PER_LAYOUT
+    observation_mode: str = DEFAULT_OBSERVATION_MODE
+    success_mode: str = DEFAULT_SUCCESS_MODE
+    hold_speed_mps: float = DEFAULT_HOLD_SPEED_MPS
+    hold_time_s: float = DEFAULT_HOLD_TIME_S
+    hold_bonus_weight: float = DEFAULT_HOLD_BONUS_WEIGHT
+    approach_brake_accel_mps2: float = DEFAULT_APPROACH_BRAKE_ACCEL_MPS2
+    approach_speed_penalty_weight: float = DEFAULT_APPROACH_SPEED_PENALTY_WEIGHT
+    approach_zone_m: float = DEFAULT_APPROACH_ZONE_M
 
 
 def _as_section(data: dict[str, Any], key: str) -> dict[str, Any]:
@@ -196,6 +213,12 @@ def load_navigation_settings(config_path: Path | str = DEFAULT_CONFIG_PATH) -> N
         raise ValueError(f"control.mode must be 'kinematic' or 'physics', got {control_mode!r}")
     if yaw_mode not in ("hold", "goal"):
         raise ValueError(f"control.yaw_mode must be 'hold' or 'goal', got {yaw_mode!r}")
+    observation_mode = str(observation.get("mode", DEFAULT_OBSERVATION_MODE))
+    success_mode = str(termination.get("success_mode", DEFAULT_SUCCESS_MODE))
+    if observation_mode not in ("legacy", "sensors"):
+        raise ValueError(f"observation.mode must be 'legacy' or 'sensors', got {observation_mode!r}")
+    if success_mode not in ("reach", "hold"):
+        raise ValueError(f"termination.success_mode must be 'reach' or 'hold', got {success_mode!r}")
 
     return NavigationSettings(
         task_id=str(env.get("task_id", DEFAULT_TASK_ID)),
@@ -270,6 +293,16 @@ def load_navigation_settings(config_path: Path | str = DEFAULT_CONFIG_PATH) -> N
         ),
         start_yaw_noise_rad=float(reset.get("start_yaw_noise_rad", DEFAULT_START_YAW_NOISE_RAD)),
         routes_per_layout=max(1, int(reset.get("routes_per_layout", DEFAULT_ROUTES_PER_LAYOUT))),
+        observation_mode=observation_mode,
+        success_mode=success_mode,
+        hold_speed_mps=float(termination.get("hold_speed_mps", DEFAULT_HOLD_SPEED_MPS)),
+        hold_time_s=float(termination.get("hold_time_s", DEFAULT_HOLD_TIME_S)),
+        hold_bonus_weight=float(reward.get("hold_bonus_weight", DEFAULT_HOLD_BONUS_WEIGHT)),
+        approach_brake_accel_mps2=float(reward.get("approach_brake_accel_mps2", DEFAULT_APPROACH_BRAKE_ACCEL_MPS2)),
+        approach_speed_penalty_weight=float(
+            reward.get("approach_speed_penalty_weight", DEFAULT_APPROACH_SPEED_PENALTY_WEIGHT)
+        ),
+        approach_zone_m=float(reward.get("approach_zone_m", DEFAULT_APPROACH_ZONE_M)),
     )
 
 
@@ -358,6 +391,14 @@ class AeroStrikeNavigationEnvCfg(DirectRLEnvCfg):
     contact_force_threshold_n = _NAV_SETTINGS.contact_force_threshold_n
     start_yaw_noise_rad = _NAV_SETTINGS.start_yaw_noise_rad
     routes_per_layout = _NAV_SETTINGS.routes_per_layout
+    observation_mode = _NAV_SETTINGS.observation_mode
+    success_mode = _NAV_SETTINGS.success_mode
+    hold_speed_mps = _NAV_SETTINGS.hold_speed_mps
+    hold_time_s = _NAV_SETTINGS.hold_time_s
+    hold_bonus_weight = _NAV_SETTINGS.hold_bonus_weight
+    approach_brake_accel_mps2 = _NAV_SETTINGS.approach_brake_accel_mps2
+    approach_speed_penalty_weight = _NAV_SETTINGS.approach_speed_penalty_weight
+    approach_zone_m = _NAV_SETTINGS.approach_zone_m
     ray_sensor_settings: RaySensorSettings = _RAY_SENSOR_SETTINGS
 
 
@@ -512,6 +553,7 @@ class AeroStrikeNavigationV2SafeCaptureEnvCfg(DirectRLEnvCfg):
 
 
 _QUAD250_NAV_SETTINGS = load_navigation_settings(QUAD250_CONFIG_PATH)
+_PROFILE_SETTINGS = {"quad250": _QUAD250_NAV_SETTINGS, "cwu": load_navigation_settings(CWU_CONFIG_PATH)}
 AEROSTRIKE_NAVIGATION_QUAD250_SETTINGS = _QUAD250_NAV_SETTINGS
 
 # Every scalar setting copied verbatim from NavigationSettings onto the env cfg.
@@ -527,6 +569,8 @@ _SCALAR_SETTING_FIELDS = (
     "instability_penalty_weight", "action_smoothness_penalty_weight", "vertical_velocity_penalty_weight",
     "alive_penalty", "target_speed_mps", "overspeed_penalty_weight", "robot_config_path", "control_mode",
     "yaw_mode", "contact_force_threshold_n", "start_yaw_noise_rad", "routes_per_layout",
+    "observation_mode", "success_mode", "hold_speed_mps", "hold_time_s", "hold_bonus_weight",
+    "approach_brake_accel_mps2", "approach_speed_penalty_weight", "approach_zone_m",
 )
 
 
@@ -538,8 +582,10 @@ class AeroStrikeQuad250NavigationEnvCfg(AeroStrikeNavigationEnvCfg):
     V1/V2 classes above stay byte-for-byte unchanged in behaviour.
     """
 
+    settings_key: str = "quad250"   # which YAML profile __post_init__ applies (see _PROFILE_SETTINGS)
+
     def __post_init__(self) -> None:
-        settings = _QUAD250_NAV_SETTINGS
+        settings = _PROFILE_SETTINGS[self.settings_key]
         for field in _SCALAR_SETTING_FIELDS:
             setattr(self, field, getattr(settings, field))
         self.episode_length_s = settings.episode_length_s
@@ -558,7 +604,21 @@ class AeroStrikeQuad250NavigationEnvCfg(AeroStrikeNavigationEnvCfg):
         )
 
 
+AEROSTRIKE_NAVIGATION_CWU_SETTINGS = _PROFILE_SETTINGS["cwu"]
+
+
+@configclass
+class AeroStrikeCwuNavigationEnvCfg(AeroStrikeQuad250NavigationEnvCfg):
+    """Cinematic warehouse upgrade task (``configs/navigation_cwu.yaml``): onboard sensor suite,
+    rack warehouse, gentler flight and a hover finish. The sensor-suite settings come from the
+    robot YAML (``sensors:`` section)."""
+
+    settings_key: str = "cwu"
+
+
 __all__ = [
+    "AEROSTRIKE_NAVIGATION_CWU_SETTINGS",
+    "AeroStrikeCwuNavigationEnvCfg",
     "AEROSTRIKE_NAVIGATION_QUAD250_SETTINGS",
     "AeroStrikeQuad250NavigationEnvCfg",
     "AEROSTRIKE_NAVIGATION_SETTINGS",

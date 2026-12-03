@@ -261,7 +261,7 @@ def _as_workspace_path(value: Any, default: Path) -> Path:
 
 def _scene_variant(value: Any, default: str) -> str:
     variant = str(value or default)
-    if variant not in ("warehouse", "hallway", "long_warehouse"):
+    if variant not in ("warehouse", "hallway", "long_warehouse", "racks"):
         return default
     return variant
 
@@ -981,6 +981,8 @@ def _spawn_visual_polish(
     goal: tuple[float, float, float],
     obstacles: tuple[WarehousePrimitive, ...] = (),
 ) -> None:
+    if settings.scene_variant == "racks":
+        return  # training look-alike of the NVIDIA hall: geometry only, the video uses the real scene
     _spawn_route_markings(visual_root, settings, start, goal)
     _spawn_wall_safety_bands(visual_root, settings)
     _spawn_overhead_lights(visual_root, settings)

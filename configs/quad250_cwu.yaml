@@ -1,0 +1,75 @@
+# AeroStrike Quad-250, cinematic warehouse upgrade (CWU): same airframe as configs/quad250.yaml,
+# gentler flight envelope and the full onboard sensor suite (aerostrike_lab/assets/sensor_suite.py).
+# configs/quad250.yaml stays unchanged so the run-8a submission policy remains reproducible.
+
+robot:
+  env_prim_path: "{ENV_REGEX_NS}/Robot"
+  urdf_path: "cad/aerostrike_quad250/urdf/aerostrike_quad250.urdf"
+  summary_path: "cad/aerostrike_quad250/robot_summary.json"
+  usd_dir: "assets/robots/aerostrike_quad250"
+  root_link: "body"
+  rotor_body_regex: "prop_.*"
+  rotor_joint_regex: "prop_.*_joint"
+  rotor_joint_damping: 0.002
+
+# Level lidar (policy input): 3 rings (-15/0/+15 deg) x 16 azimuths over 360 deg (22.5 deg spacing,
+# index 8 of each ring = straight ahead), 12 m. Ring-major order. Cast by LevelScanRayCaster.
+sensor:
+  prim_suffix: "body"
+  offset_m: [0.0, 0.0, 0.05554]   # top-mounted lidar puck (robot_summary.json lidar_origin_m)
+  alignment: "yaw"                # IMU-de-rotated, heading-relative level scan
+  mesh_prim_paths: ["/World/defaultGroundPlane"]
+  ray_count: 48
+  min_range_m: 0.2
+  max_range_m: 12.0
+  horizontal_fov_degrees: [-180.0, 157.5]
+  vertical_fov_degrees: [-15.0, 15.0]
+  vertical_channels: 3
+  debug_vis: false
+
+# Sensor models for the policy observation (observation.mode: sensors).
+sensors:
+  lidar_noise_std_m: 0.02
+  lidar_dropout_probability: 0.01        # dropped returns read max range
+  depth_offset_m: [0.0723, 0.0, 0.0196]  # CAD forward camera lens
+  depth_pitch_deg: 0.0                   # level, body-fixed (the CAD FPV mount is 20 deg up)
+  depth_width: 16
+  depth_height: 12
+  depth_horizontal_fov_deg: 87.0
+  depth_min_range_m: 0.1
+  depth_max_range_m: 8.0
+  depth_noise_fraction: 0.01             # sigma = 1 % of depth
+  range_offset_m: [0.03, 0.0, -0.04]     # downward rangefinder under the battery
+  range_min_m: 0.05
+  range_max_m: 8.0
+  range_noise_std_m: 0.01
+  flow_base_noise_mps: 0.05
+  flow_speed_noise_fraction: 0.02
+  flow_min_height_m: 0.08                # outside this rangefinder band flow is invalid (0, quality 0)
+  flow_max_height_m: 6.0
+  flow_scale_mps: 3.0                    # observation normalisation
+  gyro_noise_std_rad_s: 0.01
+  gyro_bias_initial_std_rad_s: 0.01
+  gyro_bias_walk_std_rad_s: 0.0005       # per policy step
+  gravity_noise_std: 0.02
+  baro_vertical_velocity_noise_mps: 0.05
+
+# Visual-only sensors for the video (scripts/render_demo.py).
+fpv_camera:
+  offset_m: [0.0723, 0.0, 0.0196]
+  pitch_deg: 12.0                         # looks slightly up like an FPV camera
+  focal_length_mm: 10.0
+  resolution: [640, 360]
+
+controller:
+  velocity_gain: [2.5, 2.5, 4.0]
+  max_horizontal_accel_mps2: 3.0          # was 6.0: gentler starts and braking
+  max_vertical_accel_mps2: 2.5            # was 4.0
+  max_tilt_deg: 20.0                      # was 35.0
+  attitude_natural_freq_rad_s: [14.0, 14.0, 5.0]
+  attitude_damping_ratio: 0.9
+  max_yaw_error_rad: 0.6
+  motor_max_thrust_n: 6.5
+  motor_time_constant_s: 0.03
+  yaw_moment_coeff_m: 0.016
+  drag_coeff_body: [0.018, 0.018, 0.048]

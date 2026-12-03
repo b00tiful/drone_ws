@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
 import gymnasium as gym
@@ -17,11 +18,18 @@ from isaaclab.utils.math import quat_apply, quat_from_euler_xyz, subtract_frame_
 
 from aerostrike_lab.assets.quad250 import load_quad250_settings
 from aerostrike_lab.assets.quadrotor import make_lidar_pattern_cfg
+from aerostrike_lab.assets.sensor_suite import (
+    SensorNoiseState,
+    depth_range_pattern,
+    load_sensor_suite_settings,
+    make_depth_range_pattern_cfg,
+)
 from aerostrike_lab.control.flight_controller import (
     QuadrotorFlightController,
     load_flight_controller_settings,
     yaw_from_quat,
 )
+from aerostrike_lab.scenes.racks import load_rack_settings, sample_rack_layout, sample_rack_routes
 from aerostrike_lab.scenes.warehouse import (
     load_warehouse_scene_settings,
     sample_routes,
@@ -76,6 +84,19 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         )
         self._reached_goal = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._collision = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        # Hover finish: steps spent inside the hold sphere below the hold speed.
+        self._hold_steps = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
+        self._holding = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        self._hold_steps_required = max(1, round(self.cfg.hold_time_s / self.step_dt))
+        self._sensor_noise: SensorNoiseState | None = None
+        if self.cfg.observation_mode == "sensors":
+            self._sensor_noise = SensorNoiseState(self._sensor_settings, self.num_envs, self.device)
+            # z-depth = range x cos(angle to the optical axis), per depth pixel.
+            _, directions = depth_range_pattern(make_depth_range_pattern_cfg(self._sensor_settings), self.device)
+            pitch = math.radians(self._sensor_settings.depth_pitch_deg)
+            axis = torch.tensor((math.cos(pitch), 0.0, math.sin(pitch)), device=self.device)
+            self._depth_axis_cos = (directions[:-1] @ axis).unsqueeze(0)
+        self._episode_success_step = torch.full((self.num_envs,), -1, dtype=torch.long, device=self.device)
         self._episode_sums = {
             key: torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
             for key in [
@@ -91,6 +112,8 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
                 "action_smoothness",
                 "vertical_velocity",
                 "alive",
+                "hold",
+                "approach",
             ]
         }
         self._episode_closest_goal_distance_m = torch.full(
@@ -169,7 +192,10 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
                 dtype=torch.long,
                 device=self.device,
             ),
+            "success_step": torch.full((self.num_envs,), -1, dtype=torch.long, device=self.device),
+            "mean_speed_mps": torch.zeros(self.num_envs, dtype=torch.float, device=self.device),
         }
+        self._episode_speed_sum = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
         self._completed_episode_reward_sums = {
             key: torch.zeros_like(value) for key, value in self._episode_sums.items()
         }
@@ -221,6 +247,11 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
 
         self._ray_caster = LevelScanRayCaster(self._make_raycaster_cfg())
         self.scene.sensors["ray_caster"] = self._ray_caster
+        self._body_caster: MultiMeshRayCaster | None = None
+        if self.cfg.observation_mode == "sensors":
+            self._sensor_settings = load_sensor_suite_settings(self.cfg.robot_config_path)
+            self._body_caster = MultiMeshRayCaster(self._make_body_caster_cfg())
+            self.scene.sensors["body_caster"] = self._body_caster
         self._contact_sensor: ContactSensor | None = None
         if self.cfg.contact_force_threshold_n > 0.0:
             self._contact_sensor = ContactSensor(
@@ -237,24 +268,41 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         # env_0's obstacles and lack their own colliders.
         self._warehouse_layouts = []
         scene_settings = load_warehouse_scene_settings(self.cfg.warehouse_scene_config_path)
+        racks = self.cfg.warehouse_scene_variant == "racks"
+        rack_settings = load_rack_settings(self.cfg.warehouse_scene_config_path) if racks else None
         env_origins = self.scene.env_origins.detach().cpu().tolist()
         for env_index in range(self.cfg.scene.num_envs):
             root_prim_path = self._warehouse_root_for_env(env_index)
             origin = tuple(float(v) for v in env_origins[env_index])
             sim_utils.create_prim(root_prim_path.rsplit("/", 1)[0], "Xform", translation=origin)
             sim_utils.create_prim(f"/World/Visuals/env_{env_index}", "Xform", translation=origin)
-            layout = sample_warehouse_layout(
-                settings=scene_settings,
-                seed=self._layout_seed_for_env(env_index),
-                root_prim_path=root_prim_path,
-                scene_variant=self.cfg.warehouse_scene_variant,
-            )
+            if rack_settings is not None:
+                layout = sample_rack_layout(
+                    scene_settings, rack_settings, seed=self._layout_seed_for_env(env_index), root_prim_path=root_prim_path
+                )
+            else:
+                layout = sample_warehouse_layout(
+                    settings=scene_settings,
+                    seed=self._layout_seed_for_env(env_index),
+                    root_prim_path=root_prim_path,
+                    scene_variant=self.cfg.warehouse_scene_variant,
+                )
             self._warehouse_layouts.append(spawn_warehouse_scene(layout))
         self._warehouse_layout = self._warehouse_layouts[0]
 
         # Route bank per env: entry 0 is the layout's own route (used when routes_per_layout == 1).
-        banks = [sample_routes(layout, self.cfg.routes_per_layout, layout.seed * 7919 + i)
-                 for i, layout in enumerate(self._warehouse_layouts)]
+        if rack_settings is not None:
+            # Canonical route first (the layout's own), then a random bank for training.
+            banks = []
+            for i, layout in enumerate(self._warehouse_layouts):
+                own = (tuple(layout.start_position[:2]), tuple(layout.goal_position[:2]))
+                extra = [] if self.cfg.routes_per_layout <= 1 else sample_rack_routes(
+                    layout, rack_settings, self.cfg.routes_per_layout - 1, layout.seed * 7919 + i + 1
+                )
+                banks.append([own] + extra)
+        else:
+            banks = [sample_routes(layout, self.cfg.routes_per_layout, layout.seed * 7919 + i)
+                     for i, layout in enumerate(self._warehouse_layouts)]
         size = max(len(bank) for bank in banks)
         self._route_bank = torch.tensor(
             [[bank[k % len(bank)] for k in range(size)] for bank in banks], dtype=torch.float
@@ -352,6 +400,8 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         )
 
     def _get_observations(self) -> dict[str, torch.Tensor]:
+        if self._sensor_noise is not None:
+            return {"policy": self._get_sensor_observations()}
         goal_pos_b, _ = subtract_frame_transforms(
             self._robot.data.root_pos_w,
             self._robot.data.root_quat_w,
@@ -378,6 +428,65 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         )
         return {"policy": obs}
 
+    def _goal_features(self) -> torch.Tensor:
+        """Goal direction in the body frame (3) and normalised distance (1); ground-truth pose."""
+        goal_pos_b, _ = subtract_frame_transforms(
+            self._robot.data.root_pos_w, self._robot.data.root_quat_w, self._desired_pos_w
+        )
+        goal_distance = torch.linalg.norm(goal_pos_b, dim=1, keepdim=True)
+        direction = goal_pos_b / goal_distance.clamp_min(1.0e-6)
+        return torch.cat((direction, (goal_distance / self.cfg.goal_distance_normalizer_m).clamp(0.0, 1.0)), dim=1)
+
+    def get_sensor_readings(self) -> dict[str, torch.Tensor]:
+        """Noisy sensor readings in physical units (also used by the ROS bridge and the renderer)."""
+        assert self._sensor_noise is not None and self._body_caster is not None
+        s = self._sensor_settings
+        noise = self._sensor_noise
+        max_lidar = self.cfg.ray_sensor_settings.max_range_m
+        lidar = noise.lidar(self._get_ray_distances_m(), max_lidar)
+        ranges = self._body_caster_ranges_m()
+        depth = noise.depth(ranges[:, :-1].clamp(max=s.depth_max_range_m) * self._depth_axis_cos)
+        depth = torch.where(ranges[:, :-1] < s.depth_min_range_m, torch.zeros_like(depth), depth)
+        range_down = noise.rangefinder(ranges[:, -1:])
+        data = self._robot.data
+        flow = noise.optical_flow(data.root_lin_vel_b, range_down[:, 0])
+        imu = noise.imu(data.root_ang_vel_b, data.projected_gravity_b)
+        vz = noise.vertical_velocity(data.root_lin_vel_w[:, 2:3])
+        return {"lidar": lidar, "depth": depth, "range": range_down, "flow": flow, "imu": imu, "vz": vz}
+
+    def _get_sensor_observations(self) -> torch.Tensor:
+        s = self._sensor_settings
+        r = self.get_sensor_readings()
+        flow = torch.cat((r["flow"][:, :2] / s.flow_scale_mps, r["flow"][:, 2:]), dim=1)
+        return torch.cat(
+            (
+                r["lidar"] / self.cfg.ray_sensor_settings.max_range_m,
+                r["depth"] / s.depth_max_range_m,
+                r["range"] / s.range_max_m,
+                flow,
+                r["imu"],
+                r["vz"],
+                self._goal_features(),
+                self._previous_actions,
+            ),
+            dim=-1,
+        )
+
+    def _body_caster_ranges_m(self) -> torch.Tensor:
+        """Ranges along the depth-camera and rangefinder rays (last column = rangefinder)."""
+        s = self._sensor_settings
+        caster = self._body_caster
+        far = max(s.depth_max_range_m, s.range_max_m)
+        hits = caster.data.ray_hits_w
+        if hits is None or caster.data.pos_w is None:
+            return torch.full((self.num_envs, s.depth_rays + 1), far, device=self.device)
+        starts_w = caster.data.pos_w.unsqueeze(1) + quat_apply(
+            caster.data.quat_w.unsqueeze(1).expand(-1, caster.num_rays, -1).reshape(-1, 4),
+            caster.ray_starts.reshape(-1, 3),
+        ).reshape(self.num_envs, caster.num_rays, 3)
+        ranges = torch.linalg.norm(hits - starts_w, dim=-1)
+        return torch.nan_to_num(ranges, nan=far, posinf=far, neginf=far).clamp(max=far)
+
     def _get_rewards(self) -> torch.Tensor:
         goal_delta_w = self._desired_pos_w - self._robot.data.root_pos_w
         goal_distance = torch.linalg.norm(goal_delta_w, dim=1)
@@ -401,6 +510,8 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
             )
         forward_velocity = torch.sum(self._robot.data.root_lin_vel_w * goal_direction_w, dim=1).clamp_min(0.0)
         speed_score = (forward_velocity / self.cfg.target_speed_mps).clamp(0.0, 1.5)
+        if self.cfg.approach_zone_m > 0.0:
+            speed_score = speed_score * (goal_distance / self.cfg.approach_zone_m).clamp(0.0, 1.0)
         overspeed = (forward_velocity - self.cfg.target_speed_mps).clamp_min(0.0)
 
         ray_distances_m = self._get_ray_distances_m()
@@ -413,9 +524,13 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
             1.0 + self.cfg.proximity_speed_scale * forward_velocity / self.cfg.target_speed_mps
         )
         self._collision = self._detect_collision()
-        self._reached_goal = goal_distance <= self.cfg.goal_radius_m
+        if self.cfg.success_mode == "reach":
+            self._reached_goal = goal_distance <= self.cfg.goal_radius_m
 
         root_speed = torch.linalg.norm(self._robot.data.root_lin_vel_w, dim=1)
+        self._episode_speed_sum += root_speed
+        braking_limit = torch.sqrt(2.0 * self.cfg.approach_brake_accel_mps2 * goal_distance)
+        approach_excess = (root_speed - braking_limit).clamp_min(0.0)
         closer_to_goal = goal_distance < self._episode_closest_goal_distance_m
         self._episode_closest_goal_distance_m = torch.minimum(
             self._episode_closest_goal_distance_m,
@@ -478,6 +593,8 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
             "action_smoothness": -self.cfg.action_smoothness_penalty_weight * action_smoothness * self.step_dt,
             "vertical_velocity": -self.cfg.vertical_velocity_penalty_weight * vertical_speed * self.step_dt,
             "alive": -torch.full((self.num_envs,), self.cfg.alive_penalty * self.step_dt, device=self.device),
+            "hold": self.cfg.hold_bonus_weight * self._holding.float() * self.step_dt,
+            "approach": -self.cfg.approach_speed_penalty_weight * approach_excess.square() * self.step_dt,
         }
         reward = torch.sum(torch.stack(list(rewards.values())), dim=0)
         for key, value in rewards.items():
@@ -497,7 +614,15 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         self._episode_collision_step[first_collision] = self.episode_length_buf[first_collision]
         goal_distance = torch.linalg.norm(self._desired_pos_w - self._robot.data.root_pos_w, dim=1)
         self._goal_distance = goal_distance.detach()
-        self._reached_goal = goal_distance <= self.cfg.goal_radius_m
+        if self.cfg.success_mode == "hold":
+            speed = torch.linalg.norm(self._robot.data.root_lin_vel_w, dim=1)
+            self._holding = (goal_distance <= self.cfg.goal_radius_m) & (speed < self.cfg.hold_speed_mps)
+            self._hold_steps = torch.where(self._holding, self._hold_steps + 1, torch.zeros_like(self._hold_steps))
+            self._reached_goal = self._hold_steps >= self._hold_steps_required
+        else:
+            self._reached_goal = goal_distance <= self.cfg.goal_radius_m
+        first_success = torch.logical_and(self._reached_goal, self._episode_success_step < 0)
+        self._episode_success_step[first_success] = self.episode_length_buf[first_success]
         return torch.logical_or(torch.logical_or(out_of_height_bounds, self._collision), self._reached_goal), time_out
 
     def _detect_collision(self) -> torch.Tensor:
@@ -533,6 +658,8 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
                     "saturated_action_components": self._episode_saturated_action_components,
                     "action_components": self._episode_action_components,
                     "collision_step": self._episode_collision_step,
+                    "success_step": self._episode_success_step,
+                    "mean_speed_mps": self._episode_speed_sum / self._episode_steps.clamp_min(1).float(),
                 }
                 for key, value in completed_values.items():
                     self._completed_episode_diagnostics[key][env_ids] = value[env_ids]
@@ -615,6 +742,13 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         self._episode_saturated_action_components[env_ids] = 0
         self._episode_action_components[env_ids] = 0
         self._episode_collision_step[env_ids] = -1
+        self._episode_success_step[env_ids] = -1
+        self._episode_speed_sum[env_ids] = 0.0
+        self._hold_steps[env_ids] = 0
+        self._holding[env_ids] = False
+        if getattr(self, "_sensor_noise", None) is not None:
+            self._sensor_noise.reset(ids)
+            self._body_caster.reset(env_ids)
 
     def _make_raycaster_cfg(self) -> MultiMeshRayCasterCfg:
         sensor_settings = self.cfg.ray_sensor_settings
@@ -626,6 +760,26 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
             pattern_cfg=make_lidar_pattern_cfg(sensor_settings),
             debug_vis=sensor_settings.debug_vis or self.cfg.debug_vis,
             max_distance=sensor_settings.max_range_m,
+            mesh_prim_paths=[
+                MultiMeshRayCasterCfg.RaycastTargetCfg(
+                    prim_expr=self.cfg.warehouse_mesh_prim_expr,
+                    is_shared=False,
+                    merge_prim_meshes=True,
+                    track_mesh_transforms=False,
+                )
+            ],
+        )
+
+    def _make_body_caster_cfg(self) -> MultiMeshRayCasterCfg:
+        """Body-fixed depth camera + downward rangefinder (rays start at their mount points)."""
+        s = self._sensor_settings
+        robot_body_prim = f"{self.cfg.robot.prim_path.rstrip('/')}/{self.cfg.ray_sensor_settings.prim_suffix.lstrip('/')}"
+        return MultiMeshRayCasterCfg(
+            prim_path=robot_body_prim,
+            ray_alignment="base",
+            pattern_cfg=make_depth_range_pattern_cfg(s),
+            debug_vis=False,
+            max_distance=max(s.depth_max_range_m, s.range_max_m),
             mesh_prim_paths=[
                 MultiMeshRayCasterCfg.RaycastTargetCfg(
                     prim_expr=self.cfg.warehouse_mesh_prim_expr,

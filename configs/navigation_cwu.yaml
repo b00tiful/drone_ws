@@ -1,0 +1,91 @@
+# Cinematic warehouse upgrade (CWU) task: Quad-250 with the onboard sensor suite, gentler flight,
+# 25-40 m routes through a procedural rack warehouse, and a hover finish (success = hold at the goal).
+# Plan and decisions: akasha/Tasks/cinematic_warehouse_upgrade.md.
+
+env:
+  task_id: "AeroStrike-Quad250-CWU-Navigation-Direct-v0"
+  episode_length_s: 30.0      # 40 m at 2.5 m/s + acceleration + 2 s hold
+  action_space: 3
+  observation_space: 258      # 48 lidar + 192 depth + 1 range + 3 flow + 6 IMU + 1 vz + 4 goal + 3 action
+  state_space: 0
+  debug_vis: false
+
+sim:
+  physics_dt_s: 0.005
+  decimation: 4
+
+scene:
+  num_envs: 64
+  env_spacing_m: 62.0         # halls up to 34 x 56 m
+
+robot:
+  name: "quad250"
+  prim_path: "/World/envs/env_.*/Robot"
+  config_path: "configs/quad250_cwu.yaml"
+
+sensor:
+  config_path: "configs/quad250_cwu.yaml"
+
+warehouse:
+  root_prim_path: "/World/Warehouses/env_0/Warehouse"
+  mesh_prim_expr: "/World/Warehouses/env_.*/Warehouse"
+  scene_variant: "racks"
+  scene_config_path: "configs/scene_variants_racks.yaml"
+  layout_seed: 1
+  # Training layouts 1-64; held-out 201-216 (scripts/benchmark_cwu.sh); real hall: configs/real_warehouse_routes.yaml.
+  layout_seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64]
+
+action:
+  velocity_limit_mps: 3.0     # was 5.0
+  vertical_velocity_limit_mps: 1.0
+
+reset:
+  start_height_m: 0.5
+  goal_height_m: 1.5
+  min_height_m: 0.1
+  max_height_m: 4.0
+  start_yaw_noise_rad: 0.35
+  routes_per_layout: 32
+
+observation:
+  mode: "sensors"             # "legacy" = ground-truth velocity/attitude/height (run-8a contract)
+  goal_distance_normalizer_m: 40.0
+
+control:
+  mode: "physics"
+  yaw_mode: "goal"
+  hover_thrust_scale: 1.0
+
+termination:
+  success_mode: "hold"        # "reach" = old pass-through success
+  goal_radius_m: 0.5          # hold sphere
+  hold_speed_mps: 0.3
+  hold_time_s: 2.0
+  collision_distance_m: 0.35
+  proximity_distance_m: 1.5
+  contact_force_threshold_n: 1.0
+
+diagnostics:
+  clearance_margin_m: 1.0
+
+reward:
+  progress_weight: 8.0
+  forward_velocity_weight: 0.5
+  proximity_penalty_weight: 4.0
+  proximity_speed_scale: 0.0
+  clearance_margin_penalty_weight: 0.0
+  collision_penalty: 80.0           # routes are ~2x longer than run 8a's: keep the crash cost comparable to the progress at stake
+  success_bonus: 30.0
+  goal_entry_distance_m: 0.5
+  goal_entry_progress_weight: 0.0
+  goal_entry_progress_ramp_steps: 0
+  instability_penalty_weight: 0.05
+  action_smoothness_penalty_weight: 0.05
+  vertical_velocity_penalty_weight: 1.0
+  alive_penalty: 0.01
+  target_speed_mps: 2.5
+  overspeed_penalty_weight: 1.0     # squared speed above target_speed_mps
+  hold_bonus_weight: 5.0            # per second inside the hold sphere below hold_speed_mps
+  approach_brake_accel_mps2: 1.5    # braking profile v_max(d) = sqrt(2 a d)
+  approach_speed_penalty_weight: 2.0
+  approach_zone_m: 3.0              # forward-velocity reward fades out inside this distance

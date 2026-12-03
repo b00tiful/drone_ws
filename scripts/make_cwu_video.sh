@@ -2,7 +2,7 @@
 # Render the night-warehouse deliverable: one clip per route (title card on the first only), then
 # join them into outputs/videos/aerostrike_quad250_night.mp4.
 # Usage: scripts/make_cwu_video.sh --checkpoint PATH --routes "real_02 real_00 real_07" [--path-tracing]
-#        [--width 1920 --height 1080] [--output FILE]
+#        [--width 1920 --height 1080] [--goal-capture 2.0] [--output FILE]
 set -euo pipefail
 workspace_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 isaaclab_sh="${ISAACLAB_SH:-/home/user/IsaacLab/isaaclab.sh}"
@@ -17,6 +17,7 @@ while [[ $# -gt 0 ]]; do
         --output) output="$2"; shift 2 ;;
         --path-tracing) extra+=(--path_tracing); shift ;;
         --width|--height|--subframes) extra+=("--${1#--}" "$2"); shift 2 ;;
+        --goal-capture) extra+=(--goal_capture_m "$2"); shift 2 ;;
         *) echo "unknown argument $1" >&2; exit 2 ;;
     esac
 done

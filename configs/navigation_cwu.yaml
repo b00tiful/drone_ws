@@ -55,6 +55,9 @@ control:
   mode: "physics"
   yaw_mode: "goal"
   yaw_freeze_radius_m: 3.0   # run D: heading frozen in the last 3 m (passing near the goal flipped it)
+  goal_capture_radius_m: 0.0 # >0: P position-hold takes over inside this radius (evaluated separately, off in training)
+  goal_capture_gain: 1.0     # 1/s
+  goal_capture_max_speed_mps: 1.0
   hover_thrust_scale: 1.0
 
 termination:

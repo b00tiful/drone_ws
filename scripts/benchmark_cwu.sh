@@ -40,7 +40,7 @@ for set in "${sets[@]}"; do
             --layout_seeds 201 202 203 204 205 206 207 208 209 210 211 212 213 214 215 216 ;;
         real) run real --num_envs 10 --episodes 30 --max_steps 20000 env.routes_per_layout=1 \
             env.warehouse_scene_variant=nvidia \
-            "env.warehouse_scene_config_path=${workspace_root}/configs/scene_nvidia_warehouse.yaml" \
+            --scene_config "${workspace_root}/configs/scene_nvidia_warehouse.yaml" \
             env.scene.env_spacing=90.0 "${extra[@]}" ;;
         *) echo "unknown set ${set}"; exit 2 ;;
     esac

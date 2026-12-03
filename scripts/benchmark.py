@@ -53,6 +53,12 @@ def parse_args() -> tuple[argparse.Namespace, list[str]]:
         default=None,
         help="Evaluate several layouts at once; env i uses seed i mod len(list) (overrides --layout_seed).",
     )
+    parser.add_argument(
+        "--scene_config",
+        type=Path,
+        default=None,
+        help="Warehouse scene YAML (e.g. configs/scene_nvidia_warehouse.yaml); Hydra cannot set Path fields.",
+    )
     parser.add_argument("--min_success_rate", type=float, default=None, help="Fail if success rate is below this.")
     parser.add_argument("--max_collision_rate", type=float, default=None, help="Fail if collision rate is above this.")
     parser.add_argument("--max_timeout_rate", type=float, default=None, help="Fail if timeout rate is above this.")
@@ -175,6 +181,8 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg, agent_cfg: dict) -> Non
     if args_cli.layout_seed is not None:
         env_cfg.warehouse_layout_seed = args_cli.layout_seed
         env_cfg.warehouse_layout_seeds = (args_cli.layout_seed,)
+    if args_cli.scene_config is not None:
+        env_cfg.warehouse_scene_config_path = args_cli.scene_config.resolve()
     if args_cli.layout_seeds:
         env_cfg.warehouse_layout_seed = args_cli.layout_seeds[0]
         env_cfg.warehouse_layout_seeds = tuple(args_cli.layout_seeds)

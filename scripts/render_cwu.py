@@ -40,6 +40,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--width", type=int, default=1920)
     parser.add_argument("--height", type=int, default=1080)
     parser.add_argument("--max_flight_s", type=float, default=35.0)
+    parser.add_argument("--goal_capture_m", type=float, default=0.0,
+                        help="> 0: P position-hold takes over inside this goal distance (reported in the outcome)")
     parser.add_argument("--title", action="store_true", help="title card in the first seconds (first clip only)")
     parser.add_argument("--path_tracing", action="store_true")
     parser.add_argument("--subframes", type=int, default=None)
@@ -432,6 +434,7 @@ def main() -> None:
     cfg.routes_per_layout = 1
     cfg.start_yaw_noise_rad = 0.0
     cfg.hold_time_s = 1.0e6  # the renderer detects the hold itself and keeps filming the hover
+    cfg.goal_capture_radius_m = args_cli.goal_capture_m
     cfg.episode_length_s = 900.0
     cfg.viewer.resolution = (args_cli.width, args_cli.height)
     cfg.robot.spawn.make_instanceable = False
@@ -686,6 +689,8 @@ def film(env, policy, look, markers, cloud, fpv, overlay, writer, subframes: int
         hold_steps = hold_steps + 1 if (distance <= env.cfg.goal_radius_m and speed < env.cfg.hold_speed_mps) else 0
         if hold_steps >= need:
             outcome = f"hold reached after {k * env.step_dt:.1f} s"
+            if bool(env._captured[0]):
+                outcome += f" (goal capture inside {args_cli.goal_capture_m:.1f} m)"
             break
 
     # Shot 4: slow orbit around the hovering drone (policy keeps holding the goal).

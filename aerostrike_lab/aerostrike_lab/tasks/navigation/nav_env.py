@@ -88,6 +88,7 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         self._collision = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         # Hover finish: steps spent inside the hold sphere below the hold speed.
         self._hold_steps = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
+        self._captured = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._out_of_bounds = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._holding = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._hold_steps_required = max(1, round(self.cfg.hold_time_s / self.step_dt))
@@ -421,6 +422,15 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
             far = torch.linalg.norm(goal_delta, dim=1) > self.cfg.yaw_freeze_radius_m
             goal_yaw = torch.atan2(goal_delta[:, 1], goal_delta[:, 0])
             self._desired_yaw = torch.where(far, goal_yaw, self._desired_yaw)
+        if self.cfg.goal_capture_radius_m > 0.0:
+            # Optional goal capture (off in training): inside the radius a P position-hold replaces the
+            # policy's velocity command, like a waypoint-acceptance + position-hold mode on a real FCU.
+            to_goal = self._desired_pos_w - self._robot.data.root_pos_w
+            self._captured |= torch.linalg.norm(to_goal, dim=1) <= self.cfg.goal_capture_radius_m
+            hold_velocity = to_goal * self.cfg.goal_capture_gain
+            speed = torch.linalg.norm(hold_velocity, dim=1, keepdim=True)
+            hold_velocity = hold_velocity * (self.cfg.goal_capture_max_speed_mps / speed.clamp_min(1e-6)).clamp(max=1.0)
+            self._desired_velocity_w = torch.where(self._captured.unsqueeze(1), hold_velocity, self._desired_velocity_w)
 
     def _apply_action(self) -> None:
         if self._flight_controller is not None:
@@ -811,6 +821,7 @@ class AeroStrikeNavigationEnv(DirectRLEnv):
         self._episode_success_step[env_ids] = -1
         self._episode_speed_sum[env_ids] = 0.0
         self._hold_steps[env_ids] = 0
+        self._captured[env_ids] = False
         self._holding[env_ids] = False
         if getattr(self, "_sensor_noise", None) is not None:
             self._sensor_noise.reset(ids)

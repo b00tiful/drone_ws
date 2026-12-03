@@ -99,6 +99,9 @@ DEFAULT_OUT_OF_BOUNDS_PENALTY = 0.0
 DEFAULT_HOVER_SHAPING_WEIGHT = 0.0
 DEFAULT_HOVER_SHAPING_RADIUS_M = 1.5
 DEFAULT_YAW_FREEZE_RADIUS_M = 1.0
+DEFAULT_GOAL_CAPTURE_RADIUS_M = 0.0  # 0 = off (pure policy)
+DEFAULT_GOAL_CAPTURE_GAIN = 1.0
+DEFAULT_GOAL_CAPTURE_MAX_SPEED_MPS = 1.0
 
 
 @dataclass(frozen=True)
@@ -172,6 +175,9 @@ class NavigationSettings:
     hover_shaping_weight: float = DEFAULT_HOVER_SHAPING_WEIGHT
     hover_shaping_radius_m: float = DEFAULT_HOVER_SHAPING_RADIUS_M
     yaw_freeze_radius_m: float = DEFAULT_YAW_FREEZE_RADIUS_M
+    goal_capture_radius_m: float = DEFAULT_GOAL_CAPTURE_RADIUS_M
+    goal_capture_gain: float = DEFAULT_GOAL_CAPTURE_GAIN
+    goal_capture_max_speed_mps: float = DEFAULT_GOAL_CAPTURE_MAX_SPEED_MPS
 
 
 def _as_section(data: dict[str, Any], key: str) -> dict[str, Any]:
@@ -321,6 +327,9 @@ def load_navigation_settings(config_path: Path | str = DEFAULT_CONFIG_PATH) -> N
         hover_shaping_weight=float(reward.get("hover_shaping_weight", DEFAULT_HOVER_SHAPING_WEIGHT)),
         hover_shaping_radius_m=float(reward.get("hover_shaping_radius_m", DEFAULT_HOVER_SHAPING_RADIUS_M)),
         yaw_freeze_radius_m=float(control.get("yaw_freeze_radius_m", DEFAULT_YAW_FREEZE_RADIUS_M)),
+        goal_capture_radius_m=float(control.get("goal_capture_radius_m", DEFAULT_GOAL_CAPTURE_RADIUS_M)),
+        goal_capture_gain=float(control.get("goal_capture_gain", DEFAULT_GOAL_CAPTURE_GAIN)),
+        goal_capture_max_speed_mps=float(control.get("goal_capture_max_speed_mps", DEFAULT_GOAL_CAPTURE_MAX_SPEED_MPS)),
     )
 
 
@@ -423,6 +432,9 @@ class AeroStrikeNavigationEnvCfg(DirectRLEnvCfg):
     hover_shaping_weight = _NAV_SETTINGS.hover_shaping_weight
     hover_shaping_radius_m = _NAV_SETTINGS.hover_shaping_radius_m
     yaw_freeze_radius_m = _NAV_SETTINGS.yaw_freeze_radius_m
+    goal_capture_radius_m = _NAV_SETTINGS.goal_capture_radius_m
+    goal_capture_gain = _NAV_SETTINGS.goal_capture_gain
+    goal_capture_max_speed_mps = _NAV_SETTINGS.goal_capture_max_speed_mps
     ray_sensor_settings: RaySensorSettings = _RAY_SENSOR_SETTINGS
 
 
@@ -596,7 +608,8 @@ _SCALAR_SETTING_FIELDS = (
     "observation_mode", "success_mode", "hold_speed_mps", "hold_time_s", "hold_bonus_weight",
     "approach_brake_accel_mps2", "approach_speed_penalty_weight", "approach_zone_m",
     "altitude_penalty_weight", "altitude_tolerance_m", "out_of_bounds_penalty", "hover_shaping_weight",
-    "hover_shaping_radius_m", "yaw_freeze_radius_m",
+    "hover_shaping_radius_m", "yaw_freeze_radius_m", "goal_capture_radius_m", "goal_capture_gain",
+    "goal_capture_max_speed_mps",
 )
 
 

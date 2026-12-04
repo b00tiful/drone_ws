@@ -87,14 +87,16 @@ looks:
       - {position: [-2.5, 30.0, 2.2], radius: 0.4, intensity: 35000.0, color_temperature_k: 2800.0}
       - {position: [-18.0, 30.0, 2.2], radius: 0.4, intensity: 30000.0, color_temperature_k: 2800.0}
     follow_light: {intensity: 1500.0, radius: 0.25, height_m: 1.3, color_temperature_k: 5200.0}  # soft fill above the drone
-    goal_rgb: [0.25, 1.0, 0.6]
-    trail_rgb: [0.25, 0.6, 1.0]
+    goal_rgb: [0.1, 1.0, 0.35]
+    trail_rgb: [0.15, 0.45, 1.0]
     lidar_rgb: [0.0, 0.85, 1.0]
     lidar_channels: 16
     lidar_azimuths: 120
     lidar_history: 3
     lidar_point_radius_m: 0.009
     lidar_glow: 2.5
+    goal_glow: 0.5             # emissive scale of the goal ring (higher washes out to white at ISO 800)
+    trail_glow: 0.5
     fpv:
       width_fraction: 0.25
       frame_rgb: [200, 205, 210]

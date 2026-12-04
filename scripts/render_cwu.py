@@ -265,9 +265,10 @@ def make_markers(look: dict) -> dict[str, VisualizationMarkers]:
     history = int(look.get("lidar_history", 3))
     return {
         "goal": VisualizationMarkers(VisualizationMarkersCfg(prim_path="/Visuals/CwuGoal", markers={
-            "ring": emissive_sphere(0.022, goal, 5.0), "centre": emissive_sphere(0.035, goal, 8.0)})),
+            "ring": emissive_sphere(0.018, goal, float(look.get("goal_glow", 1.5))),
+            "centre": emissive_sphere(0.03, goal, float(look.get("goal_glow", 1.5)) * 1.5)})),
         "trail": VisualizationMarkers(VisualizationMarkersCfg(prim_path="/Visuals/CwuTrail", markers={
-            "dot": emissive_sphere(0.011, trail, 4.0)})),
+            "dot": emissive_sphere(0.009, trail, float(look.get("trail_glow", 1.5)))})),
         "lidar": VisualizationMarkers(VisualizationMarkersCfg(prim_path="/Visuals/CwuLidar", markers={
             f"age{k}": emissive_sphere(float(look.get("lidar_point_radius_m", 0.009)), lidar,
                                        float(look.get("lidar_glow", 2.5)) * (0.45 ** k)) for k in range(history)})),
@@ -544,6 +545,7 @@ def film(env, policy, look, markers, cloud, fpv, overlay, writer, subframes: int
         else:
             rig["eye"] += (eye - rig["eye"]) * stiffness
             rig["target"] += (target - rig["target"]) * stiffness
+            rig["eye"] = safe_eye(rig["eye"], rig["target"])  # the lagging eye can swing into a rack
         env.sim.set_camera_view(eye=rig["eye"].tolist(), target=rig["target"].tolist())
 
     def overlays() -> None:
@@ -574,7 +576,16 @@ def film(env, policy, look, markers, cloud, fpv, overlay, writer, subframes: int
         if frame is None or frame.size == 0:
             return False
         if float(frame[..., :3].mean()) < 0.5 and float(frame[..., :3].max()) < 8:
-            raise RuntimeError("rendered frame is black; check the log for RTX errors (GPU memory?)")
+            # an isolated black frame (camera clipping a prop) repeats the last good frame;
+            # a run of them means the renderer failed
+            state["black_run"] = state.get("black_run", 0) + 1
+            if state["black_run"] > 10 or state.get("last_image") is None:
+                raise RuntimeError("rendered frame is black; check the log for RTX errors (GPU memory?)")
+            print(f"[render] black frame {state['frames']} replaced by the previous frame", flush=True)
+            writer.append_data(state["last_image"])
+            state["frames"] += 1
+            return False
+        state["black_run"] = 0
         yaw = float(yaw_from_quat(robot.data.root_quat_w)[0])
         t = state["frames"] / fps
         alpha = 0.0
@@ -597,6 +608,7 @@ def film(env, policy, look, markers, cloud, fpv, overlay, writer, subframes: int
                     print(f"[render] sweep still {out}", flush=True)
             return True
         writer.append_data(image)
+        state["last_image"] = image
         state["frames"] += 1
         if state["frames"] % 60 == 0:
             print(f"[render] {state['frames']} frames", flush=True)
@@ -702,6 +714,10 @@ def film(env, policy, look, markers, cloud, fpv, overlay, writer, subframes: int
         back = math.atan2(-float(heading[1]), -float(heading[0]))  # camera starts in front of the drone
         rig["eye"] = None
         drift = 0.0
+        # the hovering drone marks the goal now; in narrow aisles the orbit passes close to the ring
+        # and the trail, which would fill the foreground
+        markers["goal"].set_visibility(False)
+        markers["trail"].set_visibility(False)
         for k in range(int(seconds / env.step_dt)):
             u = k * env.step_dt / seconds
             with torch.inference_mode():

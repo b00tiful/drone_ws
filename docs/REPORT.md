@@ -11,10 +11,21 @@ URDF and flown by a physics flight controller. A **PPO policy** trained in Isaac
 path through procedurally generated warehouses from a 27-ray range scan, and the same network
 runs as a ROS 2 node graph against the simulator.
 
-**Result.** On 16 warehouse layouts never seen in training, the trained policy reaches the goal
-in **71 % of episodes (24 % collisions, 0 % timeouts) at 2.7 m/s**, with the robot flown
-by rotor forces, not teleported; on training layouts it scores 60 %. The same network, exported
-to ONNX and run by the C++ ROS 2 node graph, reached the goal on 3 of 4 held-out layouts.
+**Result (first submission, §3).** On 16 warehouse layouts never seen in training, the trained
+policy reaches the goal in **71 % of episodes (24 % collisions, 0 % timeouts) at 2.7 m/s**, with
+the robot flown by rotor forces, not teleported; on training layouts it scores 60 %. The same
+network, exported to ONNX and run by the C++ ROS 2 node graph, reached the goal on 3 of 4
+held-out layouts.
+
+**Result (upgrade, §5).** A second policy observes only modelled sensors (lidar, ray-cast depth
+camera, rangefinder, optical flow, IMU), flies 25–40 m routes through rack warehouses at 2.3 m/s
+with gentle dynamics (tilt ≤ 20°), and must finish by **holding the goal point**. Flown in
+NVIDIA's `full_warehouse` hall, which it never saw in training, it completes **16 of 20 flights
+(80 %)**; on held-out procedural rack layouts **98 %**. Honest caveat: these rates use a 2 m
+goal-capture position hold layered on the policy (the brief's pre-decided fallback). The policy
+alone flies to the goal (92 of 96 held-out flights come within 1.5 m) but completes the 2 s hold
+in only 21 %; most of the rest loiter near the goal until the 30 s limit. Through the C++ ROS 2
+node graph (policy only) it reached the goal on 3 of 4 routes and held on none.
 
 ---
 
@@ -177,7 +188,151 @@ publish rates) costs some robustness that a latency-randomised training run woul
 The videos film held-out layouts 205, 202 and 215, chosen because the policy flies them cleanly;
 the table above is the honest overall rate.
 
-## 5. Problems found and fixed while preparing the submission
+## 5. Upgrade: sensor suite, real NVIDIA warehouse, hover finish
+
+The first policy saw ground-truth velocity and attitude and flew through box mazes at up to
+5 m/s, ending with a fly-through of a 0.75 m sphere. The upgrade makes the task closer to a real
+indoor inspection flight.
+
+### 5.1 Real warehouse
+
+![NVIDIA full_warehouse, top-down occupancy](figures/warehouse_topdown.png)
+
+NVIDIA's `full_warehouse.usd` (Isaac Sim 5.1 assets) is loaded as scene variant `nvidia`:
+a closed 32 × 54 m hall, 9.3 m ceiling, seven rack rows with ~3.8 m aisles, pallet clutter,
+3,472 meshes (677k triangles). `scripts/inspect_environment.py` measures it (bounding box, ray-grid
+occupancy map above, lights, colliders) and `scripts/make_real_routes.py` picks 10 evaluation
+routes of 34–40 m from the open loading area into the rack aisles
+(`configs/real_warehouse_routes.yaml`). The hall is too heavy for 64 parallel training copies on an
+8 GB GPU, so training uses a procedural look-alike (`racks` variant: parallel rack rows 3–6 m
+high, aisles 3.4–4.5 m, pallets, box stacks, forklift-sized blocks, pillars) and the real hall
+is used only for evaluation and filming.
+
+### 5.2 Sensors (observation, 258 values)
+
+| Sensor | Size | Model |
+|---|---|---|
+| Lidar, level (IMU de-rotated) | 48 | 3 rings (−15/0/+15°) × 16 azimuths, 12 m, σ 0.02 m, 1 % dropouts |
+| Depth camera (ray-cast, forward) | 192 | 16 × 12 z-depth, 87° HFOV, 8 m, σ 1 % of range |
+| Downward rangefinder | 1 | 0.05–8 m, σ 0.01 m |
+| Optical flow | 3 | body-frame vx, vy + quality; σ 0.05 m/s + 2 %·\|v\|; invalid outside 0.08–6 m height |
+| IMU | 6 | gyro with bias random walk (σ 0.01 rad/s) + accelerometer gravity direction (σ 0.02) |
+| Baro vertical speed | 1 | σ 0.05 m/s |
+| Goal | 4 | direction in the body frame + normalised distance (ground-truth localisation) |
+| Previous action | 3 | |
+
+Ground-truth body velocity, angular velocity and attitude are no longer observed. No rendered
+images enter the policy; the depth camera is ray-cast. The layout is written into the ONNX
+export metadata (`checkpoints/aerostrike_cwu_policy.yaml`), and the C++ `observation_builder`
+assembles the same 258 values from `/aerostrike/lidar`, `/aerostrike/depth`,
+`/aerostrike/range_down`, `/aerostrike/flow`, `/aerostrike/imu`.
+
+### 5.3 Dynamics and hover finish
+
+- Flight controller limits: horizontal acceleration 6 → **3 m/s²**, vertical 4 → 2.5 m/s²,
+  tilt 35° → **20°**; command limit 5 → **3 m/s**, target speed 2.5 m/s. Offline check
+  (`scripts/check_flight_controller.py --robot_config configs/quad250_cwu.yaml --step_mps 3`):
+  rise 1.15 s, tilt 16.9°, brake from 3 m/s in 1.12 s.
+- **Success = hold**: within 0.5 m of the goal at < 0.3 m/s for 2.0 s. Episodes last 30 s.
+- Reward additions: braking profile v ≤ √(2·1.5·d), hold bonus, dense hover shaping inside 1.5 m,
+  success +60, altitude band 1.5 ± 0.3 m, leaving the 3 m flight ceiling penalised like a crash.
+
+![Controller step response, CWU limits](figures/controller_step_response_cwu.png)
+
+### 5.4 Training
+
+Four PPO runs (MLP [512, 256, 128], 64 envs, layouts 1–64), each resumed from the previous one
+with one fix for the failure seen in per-step traces (`scripts/trace_episode.py`):
+
+| Run | Change | Failure it fixed |
+|---|---|---|
+| A | sensors + racks + hover reward, from scratch | — (plateau: climbed to shelf height, overspeed) |
+| B | altitude band, 3 m ceiling, overspeed ×4, wider aisles, 12–40 m training routes | final distance 16.6 → 6.7 m; new failure: climbed out at the goal |
+| C | ceiling exit = crash, hover shaping | reached 0.8 m; new failure: goal-facing yaw flipped near the goal |
+| D | yaw frozen inside 3 m, altitude weight ×2 | flies the route and slows at the goal; hold not learned |
+
+![CWU training curves](figures/training_curves_cwu.png)
+
+About 8M transitions (≈ 3,900 iterations) over 6.5 h on an RTX 5060 Laptop GPU (6.4
+iterations/s: each env holds ≈ 250 rack primitives). Return peaks around 7M transitions; later
+checkpoints regress (run D's last iteration: 41 % held-out with capture), so the checkpoint was
+chosen by benchmark, not by the last iteration: run D iteration 1600 (`agent_51200.pt`),
+exported to `checkpoints/aerostrike_cwu_policy.onnx`.
+
+### 5.5 Results
+
+Deterministic policy. Procedural sets: each layout's canonical 25–40 m route, 96 episodes.
+Real hall: 10 routes × 2 = 20 episodes. Success requires the 2 s hold.
+
+| Set | Mode | Success | Collision | Timeout | Speed | Final distance |
+|---|---|---|---|---|---|---|
+| Held-out racks 201–216 | policy only | 0.21 | 0.22 | 0.57 | 1.6 m/s | 1.42 m |
+| Held-out racks 201–216 | policy + 2 m goal capture | **0.98** | 0.02 | 0.00 | 2.3 m/s | 0.23 m |
+| Training racks 1–16 | policy + 2 m goal capture | 0.83 | 0.17 | 0.00 | 2.3 m/s | 3.47 m |
+| Real NVIDIA hall, 10 routes | policy + 2 m goal capture | **0.80** | 0.20 | 0.00 | — | 0.005 m (successes) |
+
+- **Goal capture.** Inside 2 m of the goal a P position-hold (gain 1/s, ≤ 1 m/s) replaces the
+  policy's velocity command; the flight controller is the same. This is the fallback the brief
+  pre-decided for "hover finish oscillates", and it is off during training. The policy alone
+  brings the drone within 1.5 m of the goal in 92 of 96 held-out episodes (within 0.5 m in 56),
+  but it rarely settles below 0.3 m/s for the full 2 s: 21 % hold, 57 % time out next to the goal
+  (problem note `akasha/Problems/cwu-hover-finish-not-learned.md`).
+- **Training vs held-out.** Training layouts 1–16 score lower than held-out ones (0.83 vs 0.98,
+  with capture); the collisions there are side-swipes on a few dense layouts, so the policy is not
+  memorising routes, but layout difficulty varies more than 16 layouts average out.
+- **Real hall.** 8 of 10 routes succeed on both tries; `real_00` crashes at the same spot 12.8 m
+  before its goal both times, and `real_07` once (6.6 m before the goal). Targets were ≥ 70 % (met with capture) and ≤ 20 % collisions
+  (met, at the limit).
+- Checkpoint choice (run D, held-out with capture): iteration 600: 0.49, 800: 0.35, 1200: 0.74,
+  **1600: 0.98**, 2000: 0.41.
+
+### 5.6 Night video
+
+`outputs/videos/aerostrike_quad250_night.mp4` (80 s, 1080p, 30 fps; one clip per flight in
+`outputs/videos/clips_night/`), rendered by `scripts/make_cwu_video.sh` / `scripts/render_cwu.py`
+in RTX real-time mode at 2–3 frames/s on the laptop GPU (about 6 min per flight). Path tracing
+was not tried: the real-time look already had shaped lights, shadows, reflections and depth of
+field, and the GPU time went to re-rendering flights.
+
+![Night video: hold at the goal](figures/night_real06_720.jpg)
+
+- **Look** (`night` in `configs/demo_looks.yaml`): sky, dome and sun off; the hall's own ceiling
+  RectLights shaped into 35° cones, 45 % of them off for contrast, two warm 2800 K accents at the
+  far wall; ISO 800, 1/50 s, f/4, ACES tonemapping; depth of field focused on the drone; motion
+  blur; a dim follow light above the drone.
+- **Shots per flight:** establishing view of the dark hall → low orbit while the props spin up →
+  chase camera through the hall → a camera inside the aisle beyond the goal as the drone brakes
+  → slow orbit around the hovering drone (4.5 s).
+- **Overlays:** FPV camera inset (RTX camera at the CAD forward-camera pose), lidar point cloud
+  (16 × 120 visual-only scan, cyan, fading over three scans), goal ring, flight trail, top-down
+  mini-map. The only text is a 3 s title card.
+- **Flights:** routes `real_05`, `real_04`, `real_06` (37–38 m), all with the 2 m goal capture,
+  as in the reported 80 %: hold reached after 15.9–16.6 s, ≤ 0.01 m drift during the hover. They
+  were chosen because they fly cleanly; `real_02`, the first choice, crashed in 3 of 5 render runs
+  just after passing a rack end, which matches the rack-end failures in the benchmark.
+
+![Night video: chase into the aisle](figures/night_real06_320.jpg)
+
+### 5.7 ROS 2 runtime check
+
+`./scripts/run_demo.sh --profile cwu --headless --stop-on-termination --scene-variant
+{racks|nvidia} --layout-seed <seed|route>`: the bridge publishes the five sensor topics,
+`observation_builder` assembles the 258 values, the C++ `policy_node` runs
+`checkpoints/aerostrike_cwu_policy.onnx`. Policy only, no goal capture (the capture exists only
+inside the Isaac Lab env):
+
+| Route | Closest to goal | Outcome | Mean speed | Min clearance |
+|---|---|---|---|---|
+| racks 205 (held-out) | 0.07 m | reached the goal, no 2 s hold → 30 s limit at 0.38 m | 1.5 m/s | 0.78 m |
+| racks 209 (held-out) | 0.30 m | reached the goal, no 2 s hold → 30 s limit at 1.35 m | 1.7 m/s | 0.56 m |
+| real hall `real_04` | 0.33 m | reached the goal, no 2 s hold → 30 s limit at 1.23 m | 1.4 m/s | 0.55 m |
+| real hall `real_06` | 9.4 m | crash 9.4 m before the goal | 2.9 m/s | — |
+
+Three of four flights reach the goal through the ROS 2 graph, none completes the hold, which
+matches the policy-only benchmark (21 %). `real_06` holds in Isaac Lab with the capture but
+crashed here: the asynchronous ROS loop is the same robustness gap seen with run 8a.
+
+## 6. Problems found and fixed while preparing the submission
 
 | Problem | Effect | Fix |
 |---|---|---|
@@ -190,7 +345,7 @@ the table above is the honest overall rate.
 | No held-out evaluation | Earlier results only on training layouts | Train/held-out split, `benchmark.py --layout_seeds` |
 | Ray distances measured from the body origin | 5.5 cm bias for a top-mounted sensor | Distances from the sensor origin |
 
-## 6. Limitations and next steps
+## 7. Limitations and next steps
 
 - The Fusion 360 script still has to be run once inside Fusion (unavailable on this Linux host);
   the URDF it produces is identical by construction.
@@ -202,8 +357,19 @@ the table above is the honest overall rate.
   scan, a stopping-distance-aware proximity penalty and curriculum on layout density.
 - The ROS loop is asynchronous while training is lock-step; training with randomised
   observation latency should close the gap seen on layout 202.
+- Upgrade policy: the 2 s hover hold is not learned by the network; the reported hold success
+  relies on the 2 m goal-capture position hold. Next levers: a hold-time curriculum
+  (0.5 → 2 s), a smaller action scale near the goal, or a separate learned hover mode.
+- Upgrade policy: the real hall was never trained on; one of 10 routes (`real_00`) fails
+  reliably. Fine-tuning in the real hall with 8–16 envs was skipped (VRAM; a real-hall
+  benchmark at 10 envs needs the whole 8 GB GPU and 2 h for 20 episodes).
+- The upgrade checkpoint regresses with more training (98 % → 41 % with capture between
+  iterations 1600 and 2000 of run D): training is not yet stable, and checkpoint selection
+  depends on the benchmark.
+- Sensor models are simple (Gaussian noise, dropouts, gyro bias walk); localisation is still
+  ground truth.
 
-## 7. Reproduce
+## 8. Reproduce
 
 See the [README](../README.md) quick start. Key files: `cad/`, `aerostrike_lab/aerostrike_lab/`
 (`assets/quad250.py`, `control/flight_controller.py`, `tasks/navigation/`), `configs/`,

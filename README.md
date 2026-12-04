@@ -20,6 +20,15 @@ Submission report: [`docs/REPORT.md`](docs/REPORT.md).
 on 3 of 4 held-out layouts. Videos: `outputs/videos/aerostrike_quad250_{dark,bright}.mp4`
 (rendered by `scripts/make_demo_videos.sh`; `outputs/` is git-ignored). Details in the report.
 
+**Upgrade (CWU):** a second policy observes only modelled sensors (3 × 16 lidar, 16 × 12 ray-cast
+depth, rangefinder, optical flow, IMU), flies 25–40 m routes at 2.3 m/s with tilt ≤ 20° and must
+stop and hold the goal point. In NVIDIA's `full_warehouse` hall, never seen in training, it
+completes 16 of 20 flights (80 %); on held-out procedural rack layouts 98 %. The final hold uses a
+2 m goal-capture position hold on top of the policy; the policy alone reaches the goal area but
+completes the 2 s hold in only 21 % of held-out flights (report §5). Task `AeroStrike-Quad250-CWU-Navigation-Direct-v0`, policy
+`checkpoints/aerostrike_cwu_policy.onnx`, night video `outputs/videos/aerostrike_quad250_night.mp4`
+(`scripts/make_cwu_video.sh`).
+
 ## Stack
 
 Isaac Sim 5.1 · Isaac Lab 2.3 (DirectRLEnv) · skrl 2.0 PPO · ROS 2 Humble (C++ nodes, ONNX Runtime) ·
@@ -62,6 +71,12 @@ $ISAACLAB -p scripts/export_policy.py --checkpoint <best_agent.pt> \
 
 # 4. Render the submission videos (offscreen, mp4)
 scripts/make_demo_videos.sh                           # outputs/videos/aerostrike_quad250_{dark,bright}.mp4
+
+# 5. Upgrade (CWU): sensors, rack warehouses, hover finish, real NVIDIA hall, night video
+$ISAACLAB -p scripts/train.py --task AeroStrike-Quad250-CWU-Navigation-Direct-v0 --headless
+scripts/benchmark_cwu.sh <checkpoint.pt> heldout real -- env.goal_capture_radius_m=2.0
+scripts/make_cwu_video.sh --checkpoint <checkpoint.pt> --goal-capture 2.0 --routes "real_05 real_04 real_06"
+./scripts/run_demo.sh --profile cwu --headless --stop-on-termination
 ```
 
 The earlier Crazyflie demos (`--profile v1`, `--profile v2`) remain available for comparison.

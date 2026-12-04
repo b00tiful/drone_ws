@@ -538,14 +538,16 @@ def film(env, policy, look, markers, cloud, fpv, overlay, writer, subframes: int
             return target + offset / distance * max(0.35, hit_distance - 0.35)
         return eye
 
-    def place(eye: torch.Tensor, target: torch.Tensor, stiffness: float | None) -> None:
-        eye = safe_eye(eye, target)
+    def place(eye: torch.Tensor, target: torch.Tensor, stiffness: float | None, check: bool = True) -> None:
+        if check:
+            eye = safe_eye(eye, target)
         if rig["eye"] is None or stiffness is None:
             rig["eye"], rig["target"] = eye.clone(), target.clone()
         else:
             rig["eye"] += (eye - rig["eye"]) * stiffness
             rig["target"] += (target - rig["target"]) * stiffness
-            rig["eye"] = safe_eye(rig["eye"], rig["target"])  # the lagging eye can swing into a rack
+            if check:
+                rig["eye"] = safe_eye(rig["eye"], rig["target"])  # the lagging eye can swing into a rack
         env.sim.set_camera_view(eye=rig["eye"].tolist(), target=rig["target"].tolist())
 
     def overlays() -> None:
@@ -666,6 +668,9 @@ def film(env, policy, look, markers, cloud, fpv, overlay, writer, subframes: int
     hold_steps = 0
     need = max(1, round(2.0 / env.step_dt))
     goal_eye = goal + heading * float(goal_cam.get("behind_goal_m", 3.6)) + up * float(goal_cam.get("height_m", 0.35))
+    # checked once from the goal (inside the aisle), then fixed: checking it per frame from the drone
+    # pulls it onto the rack end while the drone is still outside the aisle
+    goal_eye = safe_eye(goal_eye, goal + up * float(goal_cam.get("height_m", 0.35)))
     goal_view = False
     for k in range(int(args_cli.max_flight_s / env.step_dt)):
         if policy is None:
@@ -685,7 +690,7 @@ def film(env, policy, look, markers, cloud, fpv, overlay, writer, subframes: int
             goal_view = True
             rig["eye"] = None
         if goal_view:
-            place(goal_eye, pos, 0.25 if rig["eye"] is not None else None)
+            place(goal_eye, pos, 0.25 if rig["eye"] is not None else None, check=False)
         else:
             yaw = float(yaw_from_quat(robot.data.root_quat_w)[0])
             fwd = torch.tensor([math.cos(yaw), math.sin(yaw), 0.0], device=device)
